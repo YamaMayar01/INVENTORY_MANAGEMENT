@@ -125,6 +125,19 @@ static Object signup(Connection db, Map<String, String> data)
 
     return ok();
 }
+// Logout
+static Object logout(HttpExchange exchange) {
+
+    sessions.remove(token(exchange));
+
+    exchange.getResponseHeaders().add(
+        "Set-Cookie",
+        sessionCookieName(exchange)
+        + "=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+    );
+
+    return ok();
+}
 
     
 

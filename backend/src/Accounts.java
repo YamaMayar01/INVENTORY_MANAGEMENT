@@ -139,6 +139,30 @@ static Object logout(HttpExchange exchange) {
     return ok();
 }
 
+// Login, Signup and Logout
+static Object auth(Connection db, HttpExchange exchange,
+                   String action, Map<String, String> data)
+                   throws SQLException {
+
+    switch (action) {
+
+        case "login":
+            return login(db, exchange, data);
+
+        case "signup":
+            return signup(db, data);
+
+        case "logout":
+            return logout(exchange);
+
+        case "list":
+            User user = requireUser(db, exchange);
+            return Map.of("role", user.role(), "name", user.name());
+
+        default:
+            return unknown();
+    }
+}
     
 
 }

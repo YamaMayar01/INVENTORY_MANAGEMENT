@@ -46,7 +46,60 @@ static long create(Connection db, String role, Long parent,
         data.get("address")
     );
 }
+        // Login
+static Object login(Connection db, HttpExchange exchange,
+                    Map<String, String> data) throws SQLException {
 
+    String role = field(data, "role");
+    String username = field(data, "username");
+    String password = data.get("password");
+
+    String sql = """
+        SELECT id, name, password
+        FROM IMS_ACCOUNT
+        WHERE role = ?
+        AND username = ?
+        AND active = 1
+        FOR UPDATE
+        """;
+
+    var accounts = rows(db, sql, role, username);
+
+    if (accounts.isEmpty()) {
+        throw new Problem(401, "Incorrect username or password.");
+    }
+
+    var account = accounts.get(0);
+
+    if (!Passwords.matches(password, (String) account.get("password"))) {
+        throw new Problem(401, "Incorrect username or password.");
+    }
+
+    long userId = number(account, "id").longValue();
+    String name = account.get("name").toString();
+
+    User user = new User(
+        userId, role, name, Instant.now().plusSeconds(28800)
+    );
+
+    sessions.entrySet().removeIf(
+        s -> s.getValue().expires().isBefore(Instant.now())
+    );
+
+    sessions.remove(token(exchange));
+
+    String key = UUID.randomUUID().toString();
+
+    sessions.put(key, user);
+
+    exchange.getResponseHeaders().add(
+        "Set-Cookie",
+        sessionCookieName(exchange) + "=" + key
+        + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800"
+    );
+
+    return Map.of("role", role);
+}
     
 
 }

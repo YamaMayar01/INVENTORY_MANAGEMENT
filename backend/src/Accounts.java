@@ -281,6 +281,22 @@ static Object detail(Connection db, long accountId,
 
     return one(db, sql, accountId, role);
 }
+// Check Admin Permission
+static void checkAdmin(Connection db, User user,
+                       long target) throws SQLException {
+
+    String sql = """
+        SELECT id FROM IMS_ACCOUNT
+        WHERE id = ? AND id <> ?
+        START WITH parent_id = ?
+        CONNECT BY NOCYCLE PRIOR id = parent_id
+        """;
+
+    if (rows(db, sql, target, user.id(), user.id()).isEmpty()) {
+        throw new Problem(403,
+            "Only descendants can be changed.");
+    }
+}
     
 
 }

@@ -297,6 +297,106 @@ static void checkAdmin(Connection db, User user,
             "Only descendants can be changed.");
     }
 }
+// Manage Accounts
+static Object manage(Connection db, User user, String role,
+                     String action, Map<String, String> data)
+                     throws SQLException {
+
+    if (action.equals("list")) {
+        return list(db, user, role, data);
+    }
+
+    if (action.equals("add")) {
+
+        admin(user);
+
+        Long parent = role.equals("ADMIN") ? user.id() : null;
+
+        if (!password(data).equals(data.get("confirm_password"))) {
+            throw new Problem(400, "Passwords do not match.");
+        }
+
+        var salary = role.equals("CUSTOMER")
+            ? null : Payroll.monthlySalary(data);
+
+        long accountId = create(db, role, parent, data);
+
+        if (salary != null) {
+            update(db,
+                "UPDATE IMS_ACCOUNT SET monthly_salary = ? WHERE id = ?",
+                salary, accountId
+            );
+        }
+
+        return ok();
+    }
+
+    long accountId = id(data, "id");
+
+    Object account = detail(db, accountId, role);
+
+    if (action.equals("detail")) {
+        return account;
+    }
+
+    admin(user);
+
+    if (action.equals("set-root-salary")
+            && role.equals("ADMIN")
+            && accountId == user.id()) {
+
+        int changed = update(db, """
+            UPDATE IMS_ACCOUNT
+            SET monthly_salary = ?
+            WHERE id = ? AND parent_id IS NULL
+            """, Payroll.monthlySalary(data), accountId);
+
+        if (changed != 1) {
+            throw new Problem(403,
+                "Only the root administrator can set their own salary.");
+        }
+
+        return ok();
+    }
+
+    if (role.equals("ADMIN")) {
+        checkAdmin(db, user, accountId);
+    }
+
+    switch (action) {
+
+        case "edit":
+
+            if (!role.equals("CUSTOMER")
+                && !data.getOrDefault("monthly_salary", "").isBlank()) {
+
+                update(db,
+                    "UPDATE IMS_ACCOUNT SET monthly_salary = ? WHERE id = ?",
+                    Payroll.monthlySalary(data), accountId
+                );
+            }
+
+            return edit(db, accountId, data);
+
+        case "reset-password":
+
+            String newPassword = password(data);
+
+            if (!newPassword.equals(data.get("confirm_password"))) {
+                throw new Problem(400, "Passwords do not match.");
+            }
+
+            setPassword(db, accountId, newPassword);
+
+            return Map.of("message", "Password reset.");
+
+        case "delete":
+            return delete(db, accountId);
+
+        default:
+            return unknown();
+    }
+}
     
 
 }

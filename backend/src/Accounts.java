@@ -163,6 +163,43 @@ static Object auth(Connection db, HttpExchange exchange,
             return unknown();
     }
 }
+// Change Password
+static void setPassword(Connection db, long accountId,
+                        String password) throws SQLException {
+
+    update(db,
+        "UPDATE IMS_ACCOUNT SET password = ? WHERE id = ?",
+        Passwords.hash(password), accountId
+    );
+
+    sessions.entrySet().removeIf(
+        s -> s.getValue().id() == accountId
+    );
+}
+
+// Edit Account
+static Object edit(Connection db, long accountId,
+                   Map<String, String> data) throws SQLException {
+
+    update(db, """
+        UPDATE IMS_ACCOUNT
+        SET name = ?, email = ?, phone = ?, address = ?
+        WHERE id = ?
+        """,
+        field(data, "name"),
+        data.get("email"),
+        data.get("phone"),
+        data.get("address"),
+        accountId
+    );
+
+    if (!data.getOrDefault("password", "").isEmpty()) {
+        setPassword(db, accountId, password(data));
+    }
+
+    return ok();
+}
+
     
 
 }

@@ -100,6 +100,32 @@ static Object login(Connection db, HttpExchange exchange,
 
     return Map.of("role", role);
 }
+
+    // Customer Signup
+static Object signup(Connection db, Map<String, String> data)
+                     throws SQLException {
+
+    if (!password(data).equals(data.get("confirmPassword"))) {
+        throw new Problem(400, "Passwords do not match.");
+    }
+
+    field(data, "email");
+    field(data, "phone");
+    field(data, "address");
+
+    long account = create(db, "CUSTOMER", null, data);
+
+    update(db, """
+        INSERT INTO IMS_LOG (actor_id, action, details)
+        VALUES (?, ?, ?)
+        """, account, "auth/signup",
+        "IMS_ACCOUNT INSERT | ROW ID=" + account
+        + " | COLUMNS ID,ROLE,PARENT_ID,NAME,USERNAME,PASSWORD,EMAIL,PHONE,ADDRESS,"
+        + "ACTIVE,DISCOUNT,DISCOUNT_START,DISCOUNT_END,DISCOUNT_ACTIVE");
+
+    return ok();
+}
+
     
 
 }

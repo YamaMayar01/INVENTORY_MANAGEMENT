@@ -261,7 +261,26 @@ static Object list(Connection db, User user, String role,
 
     return rows(db, sql, role, search);
 }
+// Account Details
+static Object detail(Connection db, long accountId,
+                     String role) throws SQLException {
 
+    String columns =
+        "id, name, username, email, phone, address, parent_id";
+
+    if (!role.equals("CUSTOMER")) {
+        columns += ", monthly_salary";
+    }
+
+    String sql = "SELECT " + columns + """
+         FROM IMS_ACCOUNT
+         WHERE id = ?
+         AND role = ?
+         AND active = 1
+         """;
+
+    return one(db, sql, accountId, role);
+}
     
 
 }

@@ -1,0 +1,782 @@
+
+package com.inventory;
+
+import java.sql.*;
+import java.sql.Date;
+import java.util.*;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+
+import static com.inventory.Server.*;
+
+class Orders {
+
+    // Main method
+    static Object run(Connection db, User user,
+                      String kind, String action,
+                      Map<String, String> data)
+                      throws SQLException {
+
+        if (kind.equals("PURCHASE")) {
+            staff(user);
+        }
+
+        if (action.equals("list")) {
+            return list(db, user, kind);
+        }
+
+        if (action.equals("detail")) {
+            return detail(db, user, kind, data);
+        }
+
+        if (action.equals("add")) {
+            return create(db, user, kind, data);
+        }
+
+        if (kind.equals("PURCHASE") && Set.of("add-product", "add-product-with-unit").contains(action)) {
+            staff(user);
+            return Products.saveProduct(db, user, data, "add");
+        }
+
+        if (action.equals("receive") &&
+            kind.equals("PURCHASE")) {
+
+            return receive(db, data);
+        }
+
+        if (action.equals("pay")) {
+            return pay(db, user, kind, data);
+        }
+
+        if (action.equals("complete") && kind.equals("SALE")) {
+            staff(user);
+            return complete(db, id(data,"id"));
+        }
+        if (action.equals("cancel")) {
+            staff(user);
+            int changed = update(db, """
+                UPDATE IMS_ORDERS SET cancelled_at=SYSDATE
+                WHERE id=? AND kind=? AND received_at IS NULL AND cancelled_at IS NULL
+                AND (kind <> 'SALE' OR paid = 0)
+                """, id(data,"id"), kind);
+            if (changed != 1) throw new Problem(409,kind.equals("SALE") ? "Only pending sales without payments can be cancelled." : "Only pending orders can be cancelled.");
+            return ok();
+        }
+
+        return unknown();
+    }
+
+
+    // Get customer filter
+    static long customerFilter(User user) {
+
+        if (user.customer()) {
+            return user.id();
+        }
+
+        return 0;
+    }
+
+
+    // Show orders
+    static Object list(Connection db, User user,
+                       String kind) throws SQLException {
+
+        long customer = customerFilter(user);
+
+        String sql = """
+            SELECT o.id,
+                   h.name shop,
+                   c.name customer,
+                   v.name supplier,
+                   a.name recorded_by,
+                   o.created_at,
+                   o.received_at,
+                   o.cancelled_at,
+                   CASE WHEN o.cancelled_at IS NOT NULL THEN 'CANCELLED'
+                        WHEN o.received_at IS NULL THEN 'PENDING'
+                        WHEN o.kind='PURCHASE' THEN 'RECEIVED' ELSE 'COMPLETED' END status,
+                   o.total,
+                   o.paid,
+                   o.total - o.paid balance,
+                   CASE WHEN o.kind = 'PURCHASE' THEN NVL(o.payment, 'CASH') ELSE o.payment END payment,
+                   o.discount,
+                   o.due_date,
+                   CASE
+                       WHEN o.due_date IS NULL THEN 'No due date'
+                       WHEN TRUNC(o.due_date) < TRUNC(SYSDATE) THEN 'Overdue'
+                       WHEN TRUNC(o.due_date) = TRUNC(SYSDATE) THEN 'Due today'
+                       ELSE 'Not due yet'
+                   END due_status
+
+            FROM IMS_ORDERS o
+
+            JOIN IMS_SHOP h
+                ON h.id = o.shop_id
+
+            JOIN IMS_ACCOUNT a
+                ON a.id = o.actor_id
+
+            LEFT JOIN IMS_ACCOUNT c
+                ON c.id = o.customer_id
+
+            LEFT JOIN IMS_SUPPLIER v
+                ON v.id = o.supplier_id
+
+            WHERE o.kind = ?
+            AND (? = 0 OR o.customer_id = ?)
+
+            ORDER BY o.id DESC
+            """;
+
+        var orders = rows(db, sql, kind, customer, user.id());
+        if (user.customer()) return orders;
+
+        var items = rows(db, """
+            SELECT o.id order_id, p.name product, l.quantity, p.unit
+            FROM IMS_ORDERS o
+            JOIN IMS_ORDER_ITEMS l ON l.order_id = o.id
+            JOIN IMS_PRODUCT p ON p.id = l.product_id
+            WHERE o.kind = ?
+              AND (o.kind = 'SALE' OR o.payment = 'CREDIT')
+              AND o.received_at IS NOT NULL AND o.cancelled_at IS NULL AND o.total > o.paid
+            ORDER BY o.id, p.name, p.id
+            """, kind);
+        Map<Long, List<String>> purchases = new HashMap<>();
+        for (var item : items) {
+            long orderId = number(item, "order_id").longValueExact();
+            String quantity = number(item, "quantity").stripTrailingZeros().toPlainString();
+            purchases.computeIfAbsent(orderId, key -> new ArrayList<>())
+                .add(item.get("product") + " × " + quantity + " " + item.get("unit"));
+        }
+        for (var order : orders) {
+            long orderId = number(order, "id").longValueExact();
+            if (purchases.containsKey(orderId)) order.put("items_purchased", purchases.get(orderId));
+        }
+        return orders;
+    }
+
+
+    // Show order details
+    static Object detail(Connection db, User user,
+                         String kind, Map<String, String> data)
+                         throws SQLException {
+
+        long order = id(data, "id");
+
+        long customer = customerFilter(user);
+
+        String sql = """
+            SELECT o.id,
+                   o.kind,
+                   h.name shop,
+                   c.name customer,
+                   v.name supplier,
+                   o.total,
+                   o.paid,
+                   o.total - o.paid balance,
+                   o.discount,
+                   o.created_at,
+                   o.received_at,
+                   o.cancelled_at,
+                   CASE WHEN o.cancelled_at IS NOT NULL THEN 'CANCELLED'
+                        WHEN o.received_at IS NULL THEN 'PENDING'
+                        WHEN o.kind='PURCHASE' THEN 'RECEIVED' ELSE 'COMPLETED' END status,
+                   CASE WHEN o.kind = 'PURCHASE' THEN NVL(o.payment, 'CASH') ELSE o.payment END payment,
+                   o.due_date
+
+            FROM IMS_ORDERS o
+
+            JOIN IMS_SHOP h
+                ON h.id = o.shop_id
+
+            LEFT JOIN IMS_ACCOUNT c
+                ON c.id = o.customer_id
+
+            LEFT JOIN IMS_SUPPLIER v
+                ON v.id = o.supplier_id
+
+            WHERE o.id = ?
+            AND o.kind = ?
+            AND (? = 0 OR o.customer_id = ?)
+            """;
+
+        Object header = one(db, sql,
+                            order, kind, customer, user.id());
+
+
+        // Get products
+        String productSql = """
+            SELECT p.name,l.quantity,p.unit,l.unit_price,ROUND(l.quantity*l.unit_price,2) subtotal,l.expiry_date
+            FROM IMS_ORDER_ITEMS l JOIN IMS_PRODUCT p ON p.id=l.product_id
+            WHERE l.order_id = ?
+            ORDER BY p.name
+            """;
+
+        Object products = rows(db, productSql, order);
+
+
+        // Get payments
+        String paymentSql = """
+            SELECT amount, created_at
+            FROM IMS_PAYMENT
+            WHERE order_id = ?
+            ORDER BY id
+            """;
+
+        Object payments = rows(db, paymentSql, order);
+
+
+        Map<String, Object> result = new LinkedHashMap<>();
+
+        result.put("order", header);
+        result.put("products", products);
+        result.put("payments", payments);
+        if (!user.customer()) {
+            result.put("current_stock_settings", rows(db, """
+                SELECT p.name product,p.unit,NVL(s.quantity,0) stock,
+                       COALESCE(s.stock_alarm,p.alarm) low_stock_limit,s.max_quantity maximum_stock
+                FROM IMS_ORDER_ITEMS l
+                JOIN IMS_ORDERS o ON o.id=l.order_id
+                JOIN IMS_PRODUCT p ON p.id=l.product_id
+                LEFT JOIN IMS_STOCK s ON s.shop_id=o.shop_id AND s.product_id=p.id
+                WHERE o.id=? ORDER BY p.name,p.id
+                """, order));
+        }
+        if (kind.equals("SALE") && !user.customer()) {
+            result.put("batch_allocations",rows(db,"""
+                SELECT b.batch_id,b.product_id,p.name product,b.quantity,p.unit,b.unit_cost,
+                       v.name supplier,
+                       b.quantity - NVL((SELECT SUM(r.quantity) FROM IMS_SALE_RETURN r
+                          WHERE r.order_id=b.order_id AND r.product_id=b.product_id
+                            AND r.batch_id=b.batch_id),0) returnable_quantity
+                FROM IMS_SALES_BATCH b JOIN IMS_PRODUCT p ON p.id=b.product_id
+                JOIN IMS_PRODUCT_BATCH lot ON lot.id=b.batch_id
+                LEFT JOIN IMS_SUPPLIER v ON v.id=lot.supplier_id
+                WHERE b.order_id=? ORDER BY p.name,b.batch_id
+                """,order));
+            result.put("returns", SaleReturns.list(db, order));
+        }
+
+        return result;
+    }
+
+
+    // Receive purchased products
+    static Object receive(Connection db,
+                          Map<String, String> data)
+                          throws SQLException {
+
+        long order = id(data, "id");
+
+        String sql = """
+            SELECT shop_id, received_at, cancelled_at, supplier_id
+            FROM IMS_ORDERS
+            WHERE id = ?
+            AND kind = 'PURCHASE'
+            FOR UPDATE
+            """;
+
+        Map<String, Object> header = one(db, sql, order);
+
+
+        // Check if already received
+        if (header.get("received_at") != null || header.get("cancelled_at") != null) {
+
+            throw new Problem(409, "Already received.");
+        }
+
+        long shop = number(header, "shop_id").longValue();
+
+
+        // Get purchased products
+        String productSql = """
+            SELECT product_id, quantity, unit_cost, TO_CHAR(expiry_date,'YYYY-MM-DD') expiry_date
+            FROM IMS_ORDER_ITEMS
+            WHERE order_id = ?
+            ORDER BY product_id
+            """;
+
+        var lines = rows(db, productSql, order);
+        for (var line : lines) Inventory.lock(db,number(line,"product_id").longValueExact());
+        Inventory.lockActiveShop(db,shop);
+        for (Map<String, Object> line : lines) {
+
+            long product =
+                number(line, "product_id").longValue();
+
+            BigDecimal count = number(line, "quantity");
+
+            Batches.receive(db,shop,product,count,number(line,"unit_cost"),
+                    header.get("supplier_id"),order,
+                    purchaseExpiry((String) line.get("expiry_date")));
+        }
+
+
+        // Update order
+        String updateSql = """
+            UPDATE IMS_ORDERS
+            SET received_at = SYSDATE,
+                paid = CASE WHEN payment = 'CREDIT' THEN paid ELSE total END
+            WHERE id = ?
+            """;
+
+        update(db, updateSql, order);
+
+        return ok();
+    }
+
+
+    // Pay customer credit
+    static Object pay(Connection db, User user, String kind,
+                      Map<String, String> data)
+                      throws SQLException {
+
+        long order = id(data, "id");
+
+        long customer = customerFilter(user);
+
+        String sql = """
+            SELECT total, paid
+            FROM IMS_ORDERS
+            WHERE kind = ?
+            AND id = ?
+            AND cancelled_at IS NULL
+            AND (kind = 'SALE' OR (payment = 'CREDIT' AND received_at IS NOT NULL))
+            AND (? = 0 OR customer_id = ?)
+            FOR UPDATE
+            """;
+
+        Map<String, Object> header =
+            one(db, sql, kind, order, customer, user.id());
+
+        BigDecimal amount = money(data, "amount");
+
+        BigDecimal total = number(header, "total");
+
+        BigDecimal paid = number(header, "paid");
+
+        BigDecimal balance = total.subtract(paid);
+
+
+        // Check payment amount
+        if (amount.signum() <= 0) {
+
+            throw new Problem(400,
+                "Amount must be within the unpaid balance.");
+        }
+
+        if (amount.compareTo(balance) > 0) {
+
+            throw new Problem(400,
+                "Amount must be within the unpaid balance.");
+        }
+
+
+        // Update paid amount
+        String updateSql = """
+            UPDATE IMS_ORDERS
+            SET paid = paid + ?
+            WHERE id = ?
+            """;
+
+        update(db, updateSql, amount, order);
+
+
+        // Save payment
+        String paymentSql = """
+            INSERT INTO IMS_PAYMENT
+            (order_id, amount, actor_id)
+            VALUES (?, ?, ?)
+            """;
+
+        update(db, paymentSql, order, amount, user.id());
+
+        return ok();
+    }
+
+
+    // Create new sale or purchase
+    static Object create(Connection db, User user,
+                         String kind, Map<String, String> data)
+                         throws SQLException {
+
+        boolean sale = kind.equals("SALE");
+
+        long shop = id(data,"shop_id");
+        if (!sale) one(db,"SELECT id FROM IMS_SHOP WHERE id=? AND active=1",shop);
+
+        Long customer = null;
+        Long supplier = null;
+
+        BigDecimal percent = BigDecimal.ZERO;
+
+        String payment = null;
+
+        Date due = null;
+
+
+        // Sale information
+        if (sale) {
+
+            checkShop(db, shop);
+
+            if (user.customer()) {
+                customer = user.id();
+            } else {
+                customer = id(data, "customer_id");
+            }
+
+            percent = getDiscount(db, customer);
+
+            if (user.customer()) {
+                payment = "CREDIT";
+            } else {
+                payment = field(data, "payment");
+                payment = payment.toUpperCase(Locale.ROOT);
+            }
+
+
+            // Check payment type
+            if (!payment.equals("CASH") &&
+                !payment.equals("CREDIT")) {
+
+                throw new IllegalArgumentException();
+            }
+
+
+            // Credit due date
+            if (payment.equals("CREDIT")) {
+
+                if (user.customer()) {
+
+                    LocalDate date = LocalDate.now();
+                    date = date.plusDays(7);
+
+                    due = Date.valueOf(date);
+                    if (due.toLocalDate().isBefore(LocalDate.now(java.time.ZoneId.of("Asia/Kabul")))) {
+                        throw new Problem(400, "Due date cannot be in the past.");
+                    }
+
+                } else {
+
+                    String date = field(data, "due_date");
+
+                    due = Date.valueOf(date);
+                    if (due.toLocalDate().isBefore(LocalDate.now(java.time.ZoneId.of("Asia/Kabul")))) {
+                        throw new Problem(400, "Due date cannot be in the past.");
+                    }
+                }
+            }
+
+        } else {
+
+            // Purchase information
+            supplier = id(data, "supplier_id");
+            payment = data.getOrDefault("payment", "CASH").trim().toUpperCase(Locale.ROOT);
+            if (!Set.of("CASH", "CREDIT").contains(payment)) {
+                throw new Problem(400, "Select Cash or Credit.");
+            }
+            if (payment.equals("CREDIT")) {
+                due = Date.valueOf(field(data, "due_date"));
+                if (due.toLocalDate().isBefore(LocalDate.now(java.time.ZoneId.of("Asia/Kabul")))) {
+                    throw new Problem(400, "Due date cannot be in the past.");
+                }
+            }
+        }
+
+
+        // Create order
+        String sql = """
+            INSERT INTO IMS_ORDERS
+            (kind, shop_id, supplier_id,
+             customer_id, actor_id, payment, due_date)
+
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """;
+
+        long order = insert(db, sql,
+                            kind, shop, supplier,
+                            customer, user.id(),
+                            payment, due);
+
+
+        // Get order products
+        Map<Long, String[]> items = getItems(data, sale);
+
+
+        // Add products and calculate total
+        BigDecimal total = addItems(
+            db, items, order, shop, sale, supplier
+        );
+
+        Inventory.lockActiveShop(db, shop);
+
+
+        // Calculate discount
+        BigDecimal discount = total.multiply(percent);
+
+        discount = discount.movePointLeft(2);
+
+        discount = discount.setScale(2, RoundingMode.HALF_UP);
+
+        total = total.subtract(discount).setScale(2, RoundingMode.HALF_UP);
+
+
+        // Calculate paid amount
+        BigDecimal paid = BigDecimal.ZERO;
+
+        if (sale && "CASH".equals(payment)) {
+            paid = total;
+        }
+
+
+        // Update order totals
+        String updateSql = """
+            UPDATE IMS_ORDERS
+            SET total = ?,
+                discount = ?,
+                paid = ?,
+                received_at = NULL
+            WHERE id = ?
+            """;
+
+        update(db, updateSql,
+               total, discount, paid, order);
+
+
+        if (sale && !user.customer()) complete(db,order);
+
+        // Record cash payment
+        if (paid.signum() > 0) {
+
+            String paymentSql = """
+                INSERT INTO IMS_PAYMENT
+                (order_id, amount, actor_id)
+                VALUES (?, ?, ?)
+                """;
+
+            update(db, paymentSql,
+                   order, paid, user.id());
+        }
+
+
+        // Return result
+        Map<String, Object> result = new LinkedHashMap<>();
+
+        result.put("id", order);
+        result.put("total", total);
+        result.put("discount", discount);
+        result.put("paid", paid);
+
+        return result;
+    }
+
+
+    // Check retail shop
+    static void checkShop(Connection db, long shop)
+                          throws SQLException {
+
+        String sql = """
+            SELECT warehouse
+            FROM IMS_SHOP
+            WHERE id = ?
+            AND active = 1
+            """;
+
+        Map<String, Object> row = one(db, sql, shop);
+
+        int warehouse = number(row, "warehouse").intValue();
+
+        if (warehouse == 1) {
+
+            throw new Problem(400,
+                "Select a retail shop for a sale.");
+        }
+    }
+
+
+    // Get customer discount
+    static BigDecimal getDiscount(Connection db, long customer)
+                                  throws SQLException {
+
+        String sql = """
+            SELECT F_DISCOUNT(id) discount
+            FROM IMS_ACCOUNT
+            WHERE id = ?
+            AND role = 'CUSTOMER'
+            AND active = 1
+            """;
+
+        Map<String, Object> account =
+            one(db, sql, customer);
+
+        BigDecimal discount = number(account, "discount");
+
+        return discount;
+    }
+
+
+    // Read products from frontend
+    static Map<Long, String[]> getItems(
+        Map<String, String> data, boolean sale) {
+
+        String text = field(data, "items");
+
+        String[] lines = text.split("\\R");
+
+        if (lines.length > 100) {
+
+            throw new Problem(400,
+                "Maximum 100 products per order.");
+        }
+
+        Map<Long, String[]> items = new TreeMap<>();
+
+        int requiredParts;
+
+        if (sale) {
+            requiredParts = 2;
+        } else {
+            requiredParts = 3;
+        }
+
+
+        for (String line : lines) {
+
+            String[] parts = line.strip().split(",", -1);
+
+            if (parts.length != requiredParts && (sale || parts.length != 4)) {
+
+                throw new Problem(400,
+                    "Check order lines.");
+            }
+
+            long product = id(
+                Map.of("product", parts[0]), "product"
+            );
+
+
+            // Check duplicate product
+            if (items.containsKey(product)) {
+
+                throw new Problem(400,
+                    "Add each product once.");
+            }
+
+            items.put(product, parts);
+        }
+
+        return items;
+    }
+
+
+    static Date purchaseExpiry(String value) {
+        if (value == null || value.isBlank()) return null;
+        Date expiry = Date.valueOf(value);
+        if (expiry.toLocalDate().isBefore(LocalDate.now(java.time.ZoneId.of("Asia/Kabul")))) {
+            throw new Problem(400, "Expiry date cannot be in the past. Remove or replace the expired item.");
+        }
+        return expiry;
+    }
+
+    // Add products to order
+    static BigDecimal addItems(
+        Connection db,
+        Map<Long, String[]> items,
+        long order,
+        long shop,
+        boolean sale,
+        Long supplier) throws SQLException {
+
+        BigDecimal total = BigDecimal.ZERO;
+
+
+        for (Long product : items.keySet()) {
+
+            String[] parts = items.get(product);
+
+
+
+            // Get product information
+            String sql = """
+                SELECT price, supplier_id, unit
+                FROM IMS_PRODUCT
+                WHERE id = ?
+                AND active = 1
+                FOR UPDATE
+                """;
+
+            Map<String, Object> row = one(db, sql, product);
+
+            BigDecimal count = Inventory.productQuantity((String) row.get("unit"), parts[1]);
+            BigDecimal unit;
+            BigDecimal cost;
+
+
+            if (sale) {
+
+                unit = number(row, "price");
+
+                cost = BigDecimal.ZERO;
+
+            } else {
+
+                unit = money(
+                    Map.of("price", parts[2]), "price"
+                );
+
+                cost = unit;
+            }
+
+
+            // Insert order product
+            String insertSql = """
+                INSERT INTO IMS_ORDER_ITEMS
+                (order_id, product_id,
+                 quantity, unit_price, unit_cost, expiry_date)
+
+                VALUES (?, ?, ?, ?, ?, ?)
+                """;
+
+            Date expiry = !sale && parts.length == 4 ? purchaseExpiry(parts[3]) : null;
+            update(db, insertSql, order, product, count, unit, cost, expiry);
+
+
+            // Calculate subtotal
+            BigDecimal subtotal =
+                unit.multiply(count);
+
+            total = total.add(subtotal);
+        }
+
+        return total;
+    }
+
+    static Object complete(Connection db,long order) throws SQLException {
+        var header = one(db,"""
+            SELECT shop_id,received_at,cancelled_at FROM IMS_ORDERS
+            WHERE id=? AND kind='SALE' FOR UPDATE
+            """,order);
+        if (header.get("received_at") != null || header.get("cancelled_at") != null)
+            throw new Problem(409,"Only pending sales can be completed.");
+        long shop = number(header,"shop_id").longValueExact();
+        var lines = rows(db,"SELECT product_id,quantity FROM IMS_ORDER_ITEMS WHERE order_id=? ORDER BY product_id",order);
+        for (var line : lines) Inventory.lock(db,number(line,"product_id").longValueExact());
+        Inventory.lockActiveShop(db,shop);
+        for (var line : lines) {
+            long product = number(line,"product_id").longValueExact();
+            BigDecimal quantity = number(line,"quantity");
+            var allocations = Batches.take(db,shop,product,quantity,true);
+            for (var allocation : allocations) {
+                update(db,"INSERT INTO IMS_SALES_BATCH(order_id,product_id,batch_id,quantity,unit_cost) VALUES(?,?,?,?,?)",
+                        order,product,allocation.id(),allocation.quantity(),allocation.cost());
+            }
+            var average = Batches.cost(allocations).divide(quantity,2,RoundingMode.HALF_UP);
+            update(db,"UPDATE IMS_ORDER_ITEMS SET unit_cost=? WHERE order_id=? AND product_id=?",average,order,product);
+        }
+        update(db,"UPDATE IMS_ORDERS SET received_at=SYSDATE WHERE id=?",order);
+        return ok();
+    }
+}

@@ -199,6 +199,17 @@ static Object edit(Connection db, long accountId,
 
     return ok();
 }
+// Deactivate Account
+static Object delete(Connection db, long accountId)
+                     throws SQLException {
+
+    update(db,
+        "UPDATE IMS_ACCOUNT SET active = 0 WHERE id = ?",
+        accountId
+    );
+
+    return ok();
+}
 
     
 

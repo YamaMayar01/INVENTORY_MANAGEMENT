@@ -210,6 +210,57 @@ static Object delete(Connection db, long accountId)
 
     return ok();
 }
+// Account List
+static Object list(Connection db, User user, String role,
+                   Map<String, String> data) throws SQLException {
+
+    String search = "%" +
+        data.getOrDefault("q", "").toLowerCase(Locale.ROOT) + "%";
+
+    if (role.equals("ADMIN")) {
+
+        String sql = """
+            SELECT a.id, a.name, a.monthly_salary,
+
+            CASE WHEN t.id IS NOT NULL
+            THEN 1 ELSE 0 END can_manage,
+
+            CASE WHEN a.id = ? AND a.parent_id IS NULL
+            THEN 1 ELSE 0 END can_change_root_password
+
+            FROM IMS_ACCOUNT a
+
+            LEFT JOIN (
+                SELECT id FROM IMS_ACCOUNT
+                START WITH parent_id = ?
+                CONNECT BY NOCYCLE PRIOR id = parent_id
+            ) t ON t.id = a.id
+
+            WHERE a.role = 'ADMIN'
+            AND a.active = 1
+            AND LOWER(a.name) LIKE ?
+            ORDER BY a.name
+            """;
+
+        return rows(db, sql, user.id(), user.id(), search);
+    }
+
+    String columns = "id, name";
+
+    if (user.admin() && role.equals("EMPLOYEE")) {
+        columns += ", monthly_salary";
+    }
+
+    String sql = "SELECT " + columns + """
+         FROM IMS_ACCOUNT
+         WHERE role = ?
+         AND active = 1
+         AND LOWER(name) LIKE ?
+         ORDER BY name
+         """;
+
+    return rows(db, sql, role, search);
+}
 
     
 

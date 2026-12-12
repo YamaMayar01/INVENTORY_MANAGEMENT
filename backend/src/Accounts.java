@@ -24,5 +24,29 @@ class Accounts {
 
         return password;
     }
+    // Create Account
+static long create(Connection db, String role, Long parent,
+                   Map<String, String> data) throws SQLException {
+
+    String sql = """
+        INSERT INTO IMS_ACCOUNT
+        (role, parent_id, name, username, password,
+         email, phone, address)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """;
+
+    return insert(db, sql,
+        role,
+        parent,
+        field(data, "name"),
+        field(data, "username"),
+        Passwords.hash(password(data)),
+        data.get("email"),
+        data.get("phone"),
+        data.get("address")
+    );
+}
+
     
+
 }

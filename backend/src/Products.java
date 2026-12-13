@@ -46,6 +46,7 @@ class Products {
                 throw new Problem(400, "Use a stock transfer or receive a purchase order to add stock.");
             case "add":
             case "edit":
+                admin(user);
                 return saveProduct(db, user, data, action);
             case "correct-unit":
                 admin(user);
@@ -249,6 +250,9 @@ class Products {
 
     // Add or edit a product
     static Object saveProduct(Connection db, User user, Map<String, String> data, String action) throws SQLException {
+        // Orders also calls this method directly. Enforce permission here too.
+        admin(user);
+
         // Purchase an existing product
         if (action.equals("add") && data.containsKey("product_id")) {
             return purchaseProduct(db, user, data,

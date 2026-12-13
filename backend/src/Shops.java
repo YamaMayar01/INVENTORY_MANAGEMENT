@@ -399,4 +399,39 @@ static Object rename(Connection db,
 
     return ok();
 }
+
+
+// Main method
+static Object run(Connection db, User user,
+                  String action, Map<String, String> data)
+                  throws SQLException {
+
+    admin(user);
+
+    if (action.equals("list")) {
+        return list(db);
+    }
+
+    if (action.equals("detail")) {
+        return detail(db, data);
+    }
+
+    if (action.equals("delete")) {
+        return delete(db, data);
+    }
+
+    if (action.equals("warehouse")) {
+        return warehouse(db, data);
+    }
+
+    if (action.equals("rename")) {
+        return rename(db, data);
+    }
+
+    if (action.equals("add")) {
+        return add(db, data);
+    }
+
+    return unknown();
+}
 }

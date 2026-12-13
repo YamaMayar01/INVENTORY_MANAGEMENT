@@ -370,4 +370,33 @@ static Object warehouse(Connection db,
 
     return ok();
 }
+
+// Rename shop
+static Object rename(Connection db,
+                     Map<String, String> data)
+                     throws SQLException {
+
+    long shop = id(data, "id");
+
+    String name = field(data, "name");
+
+    requireUniqueName(db, name, shop);
+
+    String sql = """
+        UPDATE IMS_SHOP
+        SET name = ?
+        WHERE id = ?
+        AND active = 1
+        """;
+
+    int changed = update(db, sql, name, shop);
+
+    if (changed == 0) {
+
+        throw new Problem(404,
+            "Location unavailable.");
+    }
+
+    return ok();
+}
 }

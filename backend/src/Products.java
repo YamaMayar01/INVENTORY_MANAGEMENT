@@ -378,98 +378,153 @@ class Products {
         ));
     }
 
-    // Merge matching duplicate products
+    // Merge products of the same name, category and base unit.
     static Object mergeDuplicates(Connection db, long keep) throws SQLException {
-        // Lock the product table during merging
         try (Statement statement = db.createStatement()) {
             statement.execute("LOCK TABLE IMS_PRODUCT IN EXCLUSIVE MODE");
         }
-        // Get the product that will remain active
+
         Map<String, Object> product = one(db, """
-            SELECT name, unit, category_id, supplier_id, cost, price, alarm
-            FROM IMS_PRODUCT
-            WHERE id = ? AND active = 1
+            SELECT name, category_id, unit
+            FROM IMS_PRODUCT WHERE id = ? AND active = 1
             """, keep);
-        // Find identical active products
+
         List<Map<String, Object>> duplicates = rows(db, """
-            SELECT id
-            FROM IMS_PRODUCT
-            WHERE active = 1 AND id <> ? AND LOWER(TRIM(name)) = LOWER(TRIM(?)) AND category_id = ?
-            AND supplier_id = ? AND cost = ? AND price = ? AND alarm = ? AND unit = ?
+            SELECT id FROM IMS_PRODUCT
+            WHERE active = 1 AND id <> ?
+            AND LOWER(TRIM(name)) = LOWER(TRIM(?))
+            AND category_id = ? AND unit = ?
             ORDER BY id
-            """, keep,
-                 product.get("name"),
-                 product.get("category_id"),
-                 product.get("supplier_id"),
-                 product.get("cost"),
-                 product.get("price"),
-                 product.get("alarm"),
-                 product.get("unit"));
+            """, keep, product.get("name"), product.get("category_id"), product.get("unit"));
+
         if (duplicates.isEmpty())
             throw new Problem(409, "No matching active duplicates remain.");
+
+        // Validate every source before moving stock. Pending documents retain their own product IDs.
         for (Map<String, Object> duplicate : duplicates) {
             long duplicateId = number(duplicate, "id").longValueExact();
-            // Check stock and pending transactions
             if (!rows(db, """
-                SELECT product_id
-                FROM IMS_STOCK
-                WHERE product_id = ? AND quantity > 0
-                """, duplicateId).isEmpty()
-                || !rows(db, """
-                SELECT l.product_id
-                FROM IMS_ORDER_ITEMS l
+                SELECT l.product_id FROM IMS_ORDER_ITEMS l
                 JOIN IMS_ORDERS o ON o.id = l.order_id
                 WHERE l.product_id = ? AND o.received_at IS NULL AND o.cancelled_at IS NULL
-                """, duplicateId).isEmpty()
-                || !rows(db, """
-                SELECT l.product_id
-                FROM IMS_TRANSFER_DETAIL l
+                UNION ALL
+                SELECT l.product_id FROM IMS_TRANSFER_DETAIL l
                 JOIN IMS_TRANSFER t ON t.id = l.transfer_id
                 WHERE l.product_id = ? AND t.status = 'PENDING'
-                """, duplicateId).isEmpty()) {
-                throw new Problem(409, "Resolve stock and pending transactions before merging this product.");
-            }
-            // Check open purchase orders
-            if (hasOpenPurchase(db, duplicateId))
-                throw new Problem(409,
-                    "Receive the open purchase order for duplicate product "
-                    + duplicateId + " before merging.");
-            mergeStock(db, keep, duplicateId);
-            // Clear duplicate stock
-            update(db, """
-                UPDATE IMS_STOCK
-                SET quantity = 0, updated_at = SYSDATE
-                WHERE product_id = ?
-                """, duplicateId);
-            // Archive the duplicate product
-            update(db, """
-                UPDATE IMS_PRODUCT
-                SET active = 0
-                WHERE id = ?
-                """, duplicateId);
+                """, duplicateId, duplicateId).isEmpty())
+                throw new Problem(409, "Complete or cancel pending orders and transfers before merging.");
+
+            // The existing composite purchase FK forbids changing a purchased batch's product_id.
+            // A separate, reviewed migration must preserve the original purchase product ID first.
+            if (!rows(db, """
+                SELECT id FROM IMS_PRODUCT_BATCH
+                WHERE product_id = ? AND quantity > 0 AND purchase_order_id IS NOT NULL
+                """, duplicateId).isEmpty() && !purchaseOriginMigrationReady(db))
+                throw new Problem(409, "Purchased batches require the purchase-origin migration before merging.");
         }
-        return Map.of("message",
-            "Duplicates merged into product #" + keep + ".");
+
+        // Server commits the entire merge or rolls it back on any error.
+        for (Map<String, Object> duplicate : duplicates) {
+            long duplicateId = number(duplicate, "id").longValueExact();
+            mergeStock(db, keep, duplicateId);
+            update(db, "UPDATE IMS_PRODUCT SET active = 0 WHERE id = ?", duplicateId);
+        }
+        return Map.of("message", "Duplicates merged into product #" + keep + ".");
     }
 
-    // Merge stock records into the selected product
+    // The approved migration replaces the old purchase/product foreign key.
+    private static boolean purchaseOriginMigrationReady(Connection db) throws SQLException {
+        return !rows(db, """
+            SELECT 1 FROM user_constraints
+            WHERE table_name = 'IMS_PRODUCT_BATCH'
+              AND constraint_name = 'IMS_BATCH_ORIGIN_FK'
+              AND status = 'ENABLED' AND validated = 'VALIDATED'
+            """).isEmpty();
+    }
+
+    // Merge stock per shop, preserving batch IDs, supplier, cost, expiry and purchase history.
     static void mergeStock(Connection db, long keep, long duplicateId) throws SQLException {
-        List<Map<String, Object>> stocks = rows(db, """
-            SELECT shop_id, quantity, location
-            FROM IMS_STOCK
-            WHERE product_id = ?
-            """, duplicateId);
-        for (Map<String, Object> stock : stocks) {
-            long shop = number(stock, "shop_id").longValueExact();
-            BigDecimal count = number(stock, "quantity");
-            // Add stock to the selected product
-            Inventory.add(db, shop, keep, count);
-            // Copy location only when the target location is empty
+        List<Map<String, Object>> locations = rows(db, """
+            SELECT shop_id FROM IMS_STOCK WHERE product_id = ?
+            UNION
+            SELECT shop_id FROM IMS_PRODUCT_BATCH WHERE product_id = ? AND quantity > 0
+            ORDER BY shop_id
+            """, duplicateId, duplicateId);
+
+        for (Map<String, Object> location : locations) {
+            long shop = number(location, "shop_id").longValueExact();
+            // Keep zero balances in inactive shops as history; never move positive stock there.
+            var shopRow = one(db, "SELECT active FROM IMS_SHOP WHERE id = ? FOR UPDATE", shop);
+            var stock = rows(db, """
+                SELECT quantity, location, max_quantity, stock_alarm
+                FROM IMS_STOCK WHERE shop_id = ? AND product_id = ? FOR UPDATE
+                """, shop, duplicateId);
+
+            if (stock.isEmpty())
+                throw new Problem(409, "Reconcile the duplicate product's stock and batches before merging.");
+            Map<String, Object> source = stock.get(0);
+            BigDecimal count = number(source, "quantity");
+
+            if (number(shopRow, "active").intValue() != 1) {
+                if (count.signum() != 0 || !rows(db, """
+                    SELECT id FROM IMS_PRODUCT_BATCH
+                    WHERE shop_id = ? AND product_id = ? AND quantity > 0
+                    """, shop, duplicateId).isEmpty())
+                    throw new Problem(409, "Resolve stock in inactive locations before merging.");
+                continue;
+            }
+
+            // Create missing opening batches before changing any balance.
+            Batches.synchronize(db, shop, duplicateId);
+            Batches.synchronize(db, shop, keep);
+
+            var existing = rows(db, """
+                SELECT quantity, location, max_quantity, stock_alarm
+                FROM IMS_STOCK WHERE shop_id = ? AND product_id = ? FOR UPDATE
+                """, shop, keep);
+
+            if (existing.isEmpty()) {
+                update(db, """
+                    INSERT INTO IMS_STOCK (shop_id, product_id, quantity, location, max_quantity, stock_alarm)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """, shop, keep, count, source.get("location"), source.get("max_quantity"), source.get("stock_alarm"));
+            } else {
+                Map<String, Object> target = existing.get(0);
+                Object mergedLocation = mergeSetting(target, source, "location");
+                Object mergedMaximum = mergeSetting(target, source, "max_quantity");
+                Object mergedAlarm = mergeSetting(target, source, "stock_alarm");
+                BigDecimal total = number(target, "quantity").add(count);
+                if (mergedMaximum != null && total.compareTo(new BigDecimal(mergedMaximum.toString())) > 0)
+                    throw new Problem(409, "Adjust the maximum stock limit before merging.");
+
+                update(db, """
+                    UPDATE IMS_STOCK
+                    SET quantity = ?, location = ?, max_quantity = ?, stock_alarm = ?, updated_at = SYSDATE
+                    WHERE shop_id = ? AND product_id = ?
+                    """, total, mergedLocation, mergedMaximum, mergedAlarm, shop, keep);
+            }
+
+            // Active lots keep their identity and all purchase and supplier metadata.
+            // Fully exhausted lots remain with the archived product for historical reports.
             update(db, """
-                UPDATE IMS_STOCK
-                SET location = ?
-                WHERE shop_id = ? AND product_id = ? AND location IS NULL
-                """, stock.get("location"), shop, keep);
+                UPDATE IMS_PRODUCT_BATCH SET product_id = ?
+                WHERE shop_id = ? AND product_id = ? AND quantity > 0
+                """, keep, shop, duplicateId);
+
+            // Keep the original stock row for audit/history, but its balance is now zero.
+            update(db, """
+                UPDATE IMS_STOCK SET quantity = 0, updated_at = SYSDATE
+                WHERE shop_id = ? AND product_id = ?
+                """, shop, duplicateId);
         }
+    }
+
+    // A shop has only one stock row per product. Do not discard conflicting settings.
+    private static Object mergeSetting(Map<String, Object> target, Map<String, Object> source, String key) {
+        Object kept = target.get(key);
+        Object moved = source.get(key);
+        if (kept != null && moved != null && !kept.equals(moved))
+            throw new Problem(409, "Reconcile conflicting stock " + key + " settings before merging.");
+        return kept == null ? moved : kept;
     }
 }

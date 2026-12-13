@@ -347,4 +347,27 @@ static Object delete(Connection db,
     );
 }
 
+static Object warehouse(Connection db,
+                        Map<String, String> data)
+                        throws SQLException {
+
+    long shop = id(data, "id");
+
+    String sql = """
+        UPDATE IMS_SHOP
+        SET warehouse = 1
+        WHERE id = ?
+        AND active = 1
+        """;
+
+    int changed = update(db, sql, shop);
+
+    if (changed == 0) {
+
+        throw new Problem(404,
+            "Location unavailable.");
+    }
+
+    return ok();
+}
 }

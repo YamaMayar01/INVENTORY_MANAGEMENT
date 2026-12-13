@@ -1,6 +1,7 @@
 package com.inventory;
 
 import java.sql.*;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static com.inventory.Server.*;
@@ -139,5 +140,144 @@ static Object list(Connection db)
         """;
 
     return rows(db, sql);
+}
+
+// Show shop details
+static Object detail(Connection db,
+                     Map<String, String> data)
+                     throws SQLException {
+
+    long shop = id(data, "id");
+
+    Map<String, Object> result = new LinkedHashMap<>();
+
+    result.put("sales", sales(db, shop));
+
+    result.put("top_five", topFive(db, shop));
+
+    result.put("purchases", purchases(db, shop));
+
+    result.put("transfers", transfers(db, shop));
+    result.put("stock_settings", rows(db, """
+        SELECT p.name product, p.unit, s.quantity stock,
+               COALESCE(s.stock_alarm,p.alarm) low_stock_limit, s.max_quantity maximum_stock
+        FROM IMS_STOCK s JOIN IMS_PRODUCT p ON p.id=s.product_id
+        WHERE s.shop_id=? AND p.active=1 ORDER BY p.name,p.id
+        """, shop));
+
+    return result;
+}
+
+
+// Show sold products
+static Object sales(Connection db, long shop)
+                    throws SQLException {
+
+    String sql = """
+        SELECT p.name,
+               SUM(l.quantity) units,
+               SUM(l.quantity * l.unit_price) gross
+
+        FROM IMS_ORDERS o
+
+        JOIN IMS_ORDER_ITEMS l
+            ON l.order_id = o.id
+
+        JOIN IMS_PRODUCT p
+            ON p.id = l.product_id
+
+        WHERE o.kind = 'SALE' AND o.received_at IS NOT NULL
+        AND o.shop_id = ?
+
+        GROUP BY p.id, p.name
+
+        ORDER BY units DESC
+        """;
+
+    return rows(db, sql, shop);
+}
+
+
+// Show five best-selling products
+static Object topFive(Connection db, long shop)
+                      throws SQLException {
+
+    String sql = """
+        SELECT p.name,
+               SUM(l.quantity) units
+
+        FROM IMS_ORDERS o
+
+        JOIN IMS_ORDER_ITEMS l
+            ON l.order_id = o.id
+
+        JOIN IMS_PRODUCT p
+            ON p.id = l.product_id
+
+        WHERE o.kind = 'SALE' AND o.received_at IS NOT NULL
+        AND o.shop_id = ?
+
+        GROUP BY p.id, p.name
+
+        ORDER BY units DESC, p.name
+
+        FETCH FIRST 5 ROWS ONLY
+        """;
+
+    return rows(db, sql, shop);
+}
+
+
+// Show purchased products
+static Object purchases(Connection db, long shop)
+                        throws SQLException {
+
+    String sql = """
+        SELECT o.id,
+               p.name,
+               l.quantity,
+               l.unit_price,
+               o.received_at
+
+        FROM IMS_ORDERS o
+
+        JOIN IMS_ORDER_ITEMS l
+            ON l.order_id = o.id
+
+        JOIN IMS_PRODUCT p
+            ON p.id = l.product_id
+
+        WHERE o.kind = 'PURCHASE'
+        AND o.shop_id = ?
+
+        ORDER BY o.id DESC
+        """;
+
+    return rows(db, sql, shop);
+}
+
+
+// Show transferred products
+static Object transfers(Connection db, long shop)
+                        throws SQLException {
+
+    String sql = """
+        SELECT p.name,
+               m.quantity,
+               m.shop_id source_shop,
+               m.target_shop,
+               m.created_at
+
+        FROM IMS_MOVEMENT m
+
+        JOIN IMS_PRODUCT p
+            ON p.id = m.product_id
+
+        WHERE m.target_shop = ?
+
+        ORDER BY m.id DESC
+        """;
+
+    return rows(db, sql, shop);
 }
 }

@@ -280,4 +280,71 @@ static Object transfers(Connection db, long shop)
 
     return rows(db, sql, shop);
 }
+
+
+// Delete shop
+static Object delete(Connection db,
+                     Map<String, String> data)
+                     throws SQLException {
+
+    long shop = id(data, "id");
+
+
+    // Lock shop
+    String lockSql = """
+        SELECT id FROM IMS_SHOP
+        WHERE id = ?
+        AND active = 1
+        FOR UPDATE
+        """;
+
+    one(db, lockSql, shop);
+
+
+    // Check remaining stock
+    String stockSql = """
+        SELECT product_id
+        FROM IMS_STOCK
+        WHERE shop_id = ?
+        AND quantity > 0
+        """;
+
+    if (!rows(db, stockSql, shop).isEmpty()) {
+
+        throw new Problem(409,
+            "Transfer or reconcile remaining stock before deleting this location.");
+    }
+
+
+    // Check open purchase orders
+    String purchaseSql = """
+        SELECT id
+        FROM IMS_ORDERS
+        WHERE shop_id = ?
+        AND kind = 'PURCHASE'
+        AND received_at IS NULL
+        """;
+
+    if (!rows(db, purchaseSql, shop).isEmpty()) {
+
+        throw new Problem(409,
+            "Receive open purchase orders before deleting this location.");
+    }
+
+
+    // Deactivate shop
+    String deleteSql = """
+        UPDATE IMS_SHOP
+        SET active = 0,
+            warehouse = 0
+        WHERE id = ?
+        """;
+
+    update(db, deleteSql, shop);
+
+    return Map.of(
+        "message", "Location removed from active shops."
+    );
+}
+
 }

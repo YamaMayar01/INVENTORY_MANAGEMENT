@@ -329,12 +329,14 @@ class Products {
             if (number(row, "id").longValueExact() != product)
                 throw new Problem(409, "Another active product already has this name and category.");
         }
-        update(db, """
+        int changed = update(db, """
             UPDATE IMS_PRODUCT
             SET name = ?, category_id = ?, supplier_id = ?, cost = ?, price = ?, alarm = ?
             WHERE id = ? AND active = 1
-            """, name, category, supplier,
-                 cost, price, alarm, product);
+            """, name, category, supplier, cost, price, alarm, product);
+        if (changed != 1)
+            throw new Problem(404, "Active product not found.");
+
         // Update maximum stock limits for shops
         for (String key : new TreeSet<>(data.keySet())) {
             if (!key.startsWith("max_stock_"))

@@ -271,12 +271,14 @@ class Products {
         try (Statement statement = db.createStatement()) {
             statement.execute("LOCK TABLE IMS_PRODUCT IN EXCLUSIVE MODE");
         }
-        // Find matching active products
+        // A product is identified by its normalized name and category.
+        // Different purchase suppliers and costs belong to orders and batches.
         List<Map<String, Object>> matches = rows(db, """
-            SELECT id
+            SELECT id, unit
             FROM IMS_PRODUCT
-            WHERE active = 1 AND LOWER(TRIM(name)) = LOWER(TRIM(?)) AND category_id = ? AND supplier_id = ?
-            """, name, category, supplier);
+            WHERE active = 1 AND LOWER(TRIM(name)) = LOWER(TRIM(?))
+            AND category_id = ?
+            """, name, category);
         // Add a new product or purchase an existing match
         if (action.equals("add")) {
             if (matches.size() > 1)
@@ -294,9 +296,7 @@ class Products {
                          cost, price, alarm, unit);
             } else {
                 product = number(matches.get(0), "id").longValueExact();
-                if (!unit.equals(one(db,
-                    "SELECT unit FROM IMS_PRODUCT WHERE id = ?",
-                    product).get("unit"))) {
+                if (!unit.equals(matches.get(0).get("unit"))) {
                     throw new Problem(409, "This product already uses a different base unit. Select the existing product.");
                 }
             }
@@ -307,7 +307,7 @@ class Products {
         // Prevent duplicate active products
         for (Map<String, Object> row : matches) {
             if (number(row, "id").longValueExact() != product)
-                throw new Problem(409, "Another active product already has this name, category and supplier.");
+                throw new Problem(409, "Another active product already has this name and category.");
         }
         update(db, """
             UPDATE IMS_PRODUCT

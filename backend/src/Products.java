@@ -245,6 +245,7 @@ class Products {
             FROM IMS_ORDER_ITEMS l
             JOIN IMS_ORDERS o ON o.id = l.order_id
             WHERE l.product_id = ? AND o.kind = 'PURCHASE' AND o.received_at IS NULL
+            AND o.cancelled_at IS NULL
             """, product).isEmpty();
     }
 

@@ -50,21 +50,40 @@ class Products {
                 return saveProduct(db, user, data, action);
             case "correct-unit":
                 admin(user);
-                long product = id(data, "id");
-                String unit = field(data, "unit");
-                if (!List.of("kg", "L").contains(unit))
-                    throw new Problem(400, "Choose kg or L.");
-                int changed = update(db, """
-                    UPDATE IMS_PRODUCT
-                    SET unit = ?
-                    WHERE id = ? AND active = 1 AND unit = 'pcs'
-                    """, unit, product);
-                if (changed != 1)
-                    throw new Problem(409, "Only products currently recorded in pcs can be corrected here.");
-                return ok();
+                return correctUnit(db, data);
             default:
                 return unknown();
         }
+    }
+
+    // Correct only an unused pcs product. Never reinterpret historical quantities.
+    private static Object correctUnit(Connection db, Map<String, String> data) throws SQLException {
+        long product = id(data, "id");
+        String unit = field(data, "unit");
+        if (!List.of("kg", "L").contains(unit))
+            throw new Problem(400, "Choose kg or L.");
+
+        Inventory.lock(db, product);
+        if (!rows(db, """
+            SELECT 1 FROM IMS_STOCK WHERE product_id = ? AND quantity <> 0
+            UNION ALL
+            SELECT 1 FROM IMS_PRODUCT_BATCH WHERE product_id = ?
+            UNION ALL
+            SELECT 1 FROM IMS_ORDER_ITEMS WHERE product_id = ?
+            UNION ALL
+            SELECT 1 FROM IMS_TRANSFER_DETAIL WHERE product_id = ?
+            UNION ALL
+            SELECT 1 FROM IMS_MOVEMENT WHERE product_id = ?
+            """, product, product, product, product, product).isEmpty())
+            throw new Problem(409, "Cannot change a unit after stock, batches or transactions exist.");
+
+        int changed = update(db, """
+            UPDATE IMS_PRODUCT SET unit = ?
+            WHERE id = ? AND active = 1 AND unit = 'pcs'
+            """, unit, product);
+        if (changed != 1)
+            throw new Problem(409, "Only products currently recorded in pcs can be corrected here.");
+        return ok();
     }
 
     // Get categories, suppliers and shops

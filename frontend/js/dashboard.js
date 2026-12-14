@@ -1563,6 +1563,7 @@ async function overview(current) {
     });
 }
 
+// Load the requested tab and ignore outdated asynchronous responses.
 async function load(tab, purchaseProductId = null, purchaseShopId = null) {
     const current = ++version;
     activeTab = tab;
@@ -1592,11 +1593,13 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
             if (tab === "inventory") query.set("warehouse", "1");
             if (tab === "products" && filters.category) query.set("category_id", filters.category);
             if (tab === "products" && user.role === "CUSTOMER" && filters.shop) query.set("shop_id", filters.shop);
+            const isStaff = user.role !== "CUSTOMER";
+            const staffProductView = tab === "products" && isStaff;
             const [records, settings, stocks, notices] = await Promise.all([
                 request(tab + "/list?" + query),
-                user.role !== "CUSTOMER" || tab === "products" ? request("products/options") : null,
-                tab === "products" && user.role !== "CUSTOMER" ? request("products/batch-stock") : null,
-                tab === "products" && user.role !== "CUSTOMER" && filters.stockStatus === "Not sellable"
+                isStaff || tab === "products" ? request("products/options") : null,
+                staffProductView ? request("products/batch-stock") : null,
+                staffProductView && filters.stockStatus === "Not sellable"
                     ? request("notifications/list?overview=1") : null
             ]);
             if (current !== version) return;
@@ -1682,6 +1685,7 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
     }
 }
 
+// Load the authenticated role, build navigation and start dashboard refresh checks.
 async function initialize() {
     user = await request("auth/list");
     const identity = node("div", undefined, "identity-text");
@@ -1735,6 +1739,7 @@ async function initialize() {
     await updateNotifications();
     setInterval(() => updateNotifications().catch(() => {}), 30000);
 
+    // Refresh only if server data changed and the user is not editing a form or dialog.
     let displayedRevision = (await request("revision/list").catch(() => ({}))).revision;
     let editedVersion = -1;
     let syncing = false;
@@ -1771,58 +1776,3 @@ byId("logout").onclick = async () => {
     }
 };
 initialize().catch(showError);
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

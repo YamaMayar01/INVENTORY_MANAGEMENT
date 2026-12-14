@@ -12,8 +12,73 @@ import static com.inventory.Server.*;
 
 class Orders {
 
-    // Main method
-    static Object run(Connection db, User user,
+    // Keep transaction ownership with the caller when auto-commit is already off.
+    // Otherwise this dispatcher owns the transaction for the operation.
+    static Object run(Connection db, User user, String kind, String action,
+                      Map<String, String> data) throws SQLException {
+        if (kind == null || !Set.of("SALE", "PURCHASE").contains(kind)) {
+            throw new Problem(400, "Invalid order type.");
+        }
+        if (action == null) throw new Problem(400, "Invalid order action.");
+        if (user.customer()) {
+            if (!kind.equals("SALE") || !Set.of("list", "detail", "add").contains(action)) {
+                throw new Problem(403, "You are not allowed to perform this action.");
+            }
+        } else {
+            staff(user);
+        }
+        if (Set.of("list", "detail").contains(action)) {
+            return dispatch(db, user, kind, action, data);
+        }
+
+        boolean ownsTransaction = db.getAutoCommit();
+        Savepoint savepoint = null;
+        if (ownsTransaction) db.setAutoCommit(false);
+        else savepoint = db.setSavepoint();
+        boolean finished = false;
+        try {
+            Object result = dispatch(db, user, kind, action, data);
+            if (ownsTransaction) db.commit();
+            finished = true;
+            return result;
+        } catch (SQLException | RuntimeException | Error failure) {
+            try {
+                if (ownsTransaction) db.rollback();
+                else db.rollback(savepoint);
+                finished = true;
+            } catch (SQLException rollbackFailure) {
+                failure.addSuppressed(rollbackFailure);
+                // A failed rollback leaves the connection unsafe for reuse.
+                try { db.close(); }
+                catch (SQLException closeFailure) { failure.addSuppressed(closeFailure); }
+            }
+            throw failure;
+        } finally {
+            // Enabling auto-commit can commit pending work: only restore after
+            // a successful commit or rollback.
+            if (ownsTransaction && finished) db.setAutoCommit(true);
+        }
+    }
+
+    private static Date parseReviewDate(String value, String label) {
+        try {
+            if (value == null || !value.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) {
+                throw new java.time.format.DateTimeParseException("Invalid date", "", 0);
+            }
+            java.time.LocalDate date = java.time.LocalDate.parse(value);
+            if (date.getYear() < 1) {
+                throw new java.time.format.DateTimeParseException("Invalid year", value, 0);
+            }
+            return Date.valueOf(date);
+        } catch (java.time.format.DateTimeParseException ex) {
+            throw new Problem(400, label + " must be a valid date (YYYY-MM-DD).");
+        }
+    }
+
+
+
+    // Internal dispatcher
+    private static Object dispatch(Connection db, User user,
                       String kind, String action,
                       Map<String, String> data)
                       throws SQLException {
@@ -130,7 +195,7 @@ class Orders {
             ORDER BY o.id DESC
             """;
 
-        var orders = rows(db, sql, kind, customer, user.id());
+        var orders = rows(db, sql, kind, customer, customer);
         if (user.customer()) return orders;
 
         var items = rows(db, """
@@ -202,8 +267,11 @@ class Orders {
             AND (? = 0 OR o.customer_id = ?)
             """;
 
-        Object header = one(db, sql,
-                            order, kind, customer, user.id());
+        var permittedOrders = rows(db, sql, order, kind, customer, customer);
+        if (permittedOrders.isEmpty()) {
+            throw new Problem(404, "Order not found or unavailable.");
+        }
+        Object header = permittedOrders.get(0);
 
 
         // Get products
@@ -330,8 +398,8 @@ class Orders {
 
     // Pay customer credit
     static Object pay(Connection db, User user, String kind,
-                      Map<String, String> data)
-                      throws SQLException {
+                      Map<String, String> data) throws SQLException {
+        staff(user);
 
         long order = id(data, "id");
 
@@ -349,7 +417,7 @@ class Orders {
             """;
 
         Map<String, Object> header =
-            one(db, sql, kind, order, customer, user.id());
+            one(db, sql, kind, order, customer, customer);
 
         BigDecimal amount = money(data, "amount");
 
@@ -403,6 +471,7 @@ class Orders {
                          throws SQLException {
 
         boolean sale = kind.equals("SALE");
+        if (!sale || !user.customer()) staff(user);
 
         long shop = id(data,"shop_id");
         if (!sale) one(db,"SELECT id FROM IMS_SHOP WHERE id=? AND active=1",shop);
@@ -434,7 +503,7 @@ class Orders {
                 payment = "CREDIT";
             } else {
                 payment = field(data, "payment");
-                payment = payment.toUpperCase(Locale.ROOT);
+                payment = payment.trim().toUpperCase(Locale.ROOT);
             }
 
 
@@ -442,7 +511,7 @@ class Orders {
             if (!payment.equals("CASH") &&
                 !payment.equals("CREDIT")) {
 
-                throw new IllegalArgumentException();
+                throw new Problem(400, "Select Cash or Credit.");
             }
 
 
@@ -451,7 +520,7 @@ class Orders {
 
                 if (user.customer()) {
 
-                    LocalDate date = LocalDate.now();
+                    LocalDate date = LocalDate.now(java.time.ZoneId.of("Asia/Kabul"));
                     date = date.plusDays(7);
 
                     due = Date.valueOf(date);
@@ -462,8 +531,7 @@ class Orders {
                 } else {
 
                     String date = field(data, "due_date");
-
-                    due = Date.valueOf(date);
+                    due = parseReviewDate(date, "Due date");
                     if (due.toLocalDate().isBefore(LocalDate.now(java.time.ZoneId.of("Asia/Kabul")))) {
                         throw new Problem(400, "Due date cannot be in the past.");
                     }
@@ -474,12 +542,14 @@ class Orders {
 
             // Purchase information
             supplier = id(data, "supplier_id");
-            payment = data.getOrDefault("payment", "CASH").trim().toUpperCase(Locale.ROOT);
+            payment = data.getOrDefault("payment", "CASH");
+            if (payment == null) throw new Problem(400, "Select Cash or Credit.");
+            payment = payment.trim().toUpperCase(Locale.ROOT);
             if (!Set.of("CASH", "CREDIT").contains(payment)) {
                 throw new Problem(400, "Select Cash or Credit.");
             }
             if (payment.equals("CREDIT")) {
-                due = Date.valueOf(field(data, "due_date"));
+                due = parseReviewDate(field(data, "due_date"), "Due date");
                 if (due.toLocalDate().isBefore(LocalDate.now(java.time.ZoneId.of("Asia/Kabul")))) {
                     throw new Problem(400, "Due date cannot be in the past.");
                 }
@@ -674,7 +744,7 @@ class Orders {
 
     static Date purchaseExpiry(String value) {
         if (value == null || value.isBlank()) return null;
-        Date expiry = Date.valueOf(value);
+        Date expiry = parseReviewDate(value, "Expiry date");
         if (expiry.toLocalDate().isBefore(LocalDate.now(java.time.ZoneId.of("Asia/Kabul")))) {
             throw new Problem(400, "Expiry date cannot be in the past. Remove or replace the expired item.");
         }

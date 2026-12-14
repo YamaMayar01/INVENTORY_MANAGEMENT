@@ -263,13 +263,14 @@ function search(parent, placeholder) {
     parent.append(row);
 }
 
+// Handle customer profile and staff account administration.
 async function accounts(tab, rows) {
     if (user.role === "CUSTOMER") {
         form(content, "My profile", { ...accountEdit, password: "password" }, (data) => mutate("customers/edit", data), rows[0], ["password"]);
         return;
     }
-    const staff = tab !== "customers";
-    const salaryFields = staff ? { monthly_salary: "money" } : {};
+    const isCustomerTab = tab === "customers";
+    const salaryFields = isCustomerTab ? {} : { monthly_salary: "money" };
     const salaryCell = (key, row) => key === "monthly_salary"
         ? node("span", row.monthly_salary == null ? "Not set" : Number(row.monthly_salary).toLocaleString("en") + " AFN")
         : null;
@@ -277,12 +278,12 @@ async function accounts(tab, rows) {
     search(box, "Search by name");
     const preview = async (row) => {
         const result = await request(tab + "/detail?id=" + row.id);
-        if (staff && !Object.hasOwn(result, "monthly_salary")) {
+        if (!isCustomerTab && !Object.hasOwn(result, "monthly_salary")) {
             throw new Error("Restart the Java server with START.bat and open its printed address to view or edit salaries.");
         }
         const body = openDetail(result.name);
         table(card(body), [result], { cell: salaryCell }, ["parent_id"]);
-        if (tab === "customers") {
+        if (isCustomerTab) {
             const history = await request("customers/history?id=" + row.id);
             sections(body, history);
             reportActions(body, "Customer purchase history " + result.name, history);
@@ -1751,52 +1752,6 @@ byId("logout").onclick = async () => {
     }
 };
 initialize().catch(showError);
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 

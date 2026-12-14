@@ -872,11 +872,12 @@ function orderPaymentStatus(order) {
     return { ...details, payment, payment_status: status };
 }
 
+// Allow a return only from an allocation with remaining returnable quantity.
 function saleReturnForm(parent, orderId, allocations) {
-    const eligible = allocations.filter(batch => Number(batch.returnable_quantity) > 0);
-    if (!eligible.length) return;
+    const returnableBatches = allocations.filter(batch => Number(batch.returnable_quantity) > 0);
+    if (!returnableBatches.length) return;
 
-    const batchChoices = eligible.map((batch, index) => [
+    const batchChoices = returnableBatches.map((batch, index) => [
         index, batch.product + " · Batch #" + batch.batch_id + " · " +
             (batch.supplier ?? "Supplier unavailable") + " · " + batch.returnable_quantity + " " + batch.unit
     ]);
@@ -891,7 +892,7 @@ function saleReturnForm(parent, orderId, allocations) {
             ["OTHER", "Other · keep on hold"]
         ]
     }, async data => {
-        const batch = eligible[Number(data.batch)];
+        const batch = returnableBatches[Number(data.batch)];
         await mutate("returns/add", {
             order_id: orderId, product_id: batch.product_id, batch_id: batch.batch_id,
             quantity: data.quantity, reason: data.reason, decision: data.decision
@@ -900,7 +901,7 @@ function saleReturnForm(parent, orderId, allocations) {
         byId("dialogStatus").textContent = "Customer return recorded.";
     });
     const updateQuantity = () => {
-        const batch = eligible[Number(element.elements.batch.value)];
+        const batch = returnableBatches[Number(element.elements.batch.value)];
         const field = element.elements.quantity;
         quantityUnit(field, batch.unit);
         field.max = batch.returnable_quantity;
@@ -912,6 +913,7 @@ function saleReturnForm(parent, orderId, allocations) {
     element.parentElement.classList.add("no-print");
 }
 
+// List customer returns and their supplier shipment action.
 function customerReturns(parent, entries) {
     table(parent, entries, {
         key: "order_id",
@@ -924,6 +926,7 @@ function customerReturns(parent, entries) {
     });
 }
 
+// Offer supplier returns only for available batches at the selected location.
 async function supplierReturns(history, pageVersion) {
     table(card(content, "Supplier return history"), history);
     const batches = await request("supplier-returns/options");
@@ -953,7 +956,8 @@ async function supplierReturns(history, pageVersion) {
         };
         const syncBatches = () => {
             batch.replaceChildren(new Option("Select a batch", ""));
-            for (const entry of batches.filter(row => String(row.shop_id) === location.value)) {
+            const locationBatches = batches.filter(row => String(row.shop_id) === location.value);
+            for (const entry of locationBatches) {
                 batch.append(new Option(entry.product + " · #" + entry.id + " · " + entry.supplier
                     + " · " + entry.quantity + " " + entry.unit, entry.id));
             }

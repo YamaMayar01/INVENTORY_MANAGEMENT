@@ -359,6 +359,7 @@ function productFilters(parent) {
     parent.append(bar);
 }
 
+// Combine product and location stock records without changing stock rules.
 function productStockRows(records, stocks, shopId, includeWarehouse = false) {
     const byProduct = new Map();
     for (const stock of stocks) {
@@ -377,8 +378,7 @@ function productStockRows(records, stocks, shopId, includeWarehouse = false) {
         const stockLocations = warehouseStock.filter(location => (includeWarehouse || Number(location.warehouse) === 0)
             && (!shopId || String(location.shop_id) === String(shopId)));
         if (shopId && !stockLocations.length) return [];
-        const inventoryLocations = stockLocations;
-        const inventoryQuantity = inventoryLocations.reduce((sum, location) => sum + Number(location.quantity), 0);
+        const inventoryQuantity = stockLocations.reduce((sum, location) => sum + Number(location.quantity), 0);
         const prices = (stockLocations.length ? stockLocations : [product])
             .map(location => Number(location.price ?? product.price));
         const minimum = Math.min(...prices);
@@ -391,7 +391,7 @@ function productStockRows(records, stocks, shopId, includeWarehouse = false) {
             supplier: product.supplier,
             purchase_cost: currency.format(Number(product.cost)) + " AFN",
             sale_price: currency.format(minimum) + (minimum === maximum ? "" : "–" + currency.format(maximum)) + " AFN",
-            stock: stockLocations.reduce((total, location) => total + Number(location.quantity), 0),
+            stock: inventoryQuantity,
             total_inventory: inventoryQuantity,
             sellable: stockLocations.reduce((total, location) => total + Number(location.sellable_quantity), 0),
             shop: stockLocations.map(location => location.shop),
@@ -410,6 +410,7 @@ function productStockRows(records, stocks, shopId, includeWarehouse = false) {
     });
 }
 
+// Prepare transfers, purchases or approved stock corrections.
 function addStockButton(row) {
     return button("Restock", async () => {
         const current = await request("inventory/list");
@@ -528,14 +529,13 @@ function addStockButton(row) {
                 stockTotals.append(metric);
             }
             const maxStock = byLocation.get(target.value)?.max_quantity;
-            const reduction = count;
             let error = "";
             if (transfer && !sourceId) error = "Choose a source location.";
             else if (transfer && sourceStock <= 0) error = "No stock is available at this source.";
             else if (transfer && count > sourceStock) error = "Quantity exceeds available source stock.";
             else if (transfer && maxStock != null && targetStock + count > Number(maxStock))
                 error = "This transfer would exceed the destination stock limit.";
-            else if (correction && quantity.value && (reduction <= 0 || reduction > targetStock))
+            else if (correction && quantity.value && (count <= 0 || count > targetStock))
                 error = "Use a transfer or purchase for increases. A correction must reduce the recorded stock.";
             quantity.setCustomValidity(error);
             submit.disabled = Boolean(error);
@@ -547,7 +547,7 @@ function addStockButton(row) {
             preview.replaceChildren(node("h2", "Stock Preview"));
 
             const valid = !error && !purchase && quantity.value && quantity.validity.valid && target.value;
-            const change = valid ? (transfer ? count : -reduction) : 0;
+            const change = valid ? (transfer ? count : -count) : 0;
             const nameOf = id => shops.find(shop => String(shop.id) === id)?.name ?? "—";
             const delta = value => value === 0 ? "—" : (value > 0 ? "+" : "") + amountLabel(value);
             const previewRows = [];
@@ -590,6 +590,7 @@ function addStockButton(row) {
     }, "add-stock-button");
 }
 
+// Sum either warehouse or retail stock.
 function quantityAtLocations(locations, warehouse) {
     return locations.filter(location => (Number(location.warehouse) === 1) === warehouse)
         .reduce((sum, location) => sum + Number(location.quantity), 0);

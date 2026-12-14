@@ -313,6 +313,7 @@ async function accounts(tab, rows) {
         {}, ["email", "phone", "address"]);
 }
 
+// Build search, category, shop and stock-status filters.
 function productFilters(parent) {
     const bar = node("form", undefined, "product-filters");
     const query = input("q", "search");
@@ -321,12 +322,12 @@ function productFilters(parent) {
     query.setAttribute("aria-label", "Search products");
 
     const addFilter = (name, label, values) => {
-        const fieldLabel = node("label", label);
+        const labelElement = node("label", label);
         const select = input(name, values);
         select.value = String(filters[name] ?? "");
         select.addEventListener("change", () => bar.requestSubmit());
-        fieldLabel.append(select);
-        bar.append(fieldLabel);
+        labelElement.append(select);
+        bar.append(labelElement);
     };
 
     const categories = [];
@@ -611,14 +612,14 @@ function productAvailability(row) {
     return row.stock_status.includes("Low stock") ? "Low stock" : "In stock";
 }
 
+// Render product summaries, catalog details, settings and customer actions.
 function products(rows, summaryRows = rows) {
     if (user.role !== "CUSTOMER") {
         const tools = node("div", undefined, "product-list-intro");
-        const add = button("Add Product", async () => {
+        tools.append(button("Add Product", async () => {
             await load("purchase");
             byId("purchaseNewProduct")?.elements.name.focus();
-        }, "primary");
-        tools.append(add);
+        }, "primary"));
         content.append(tools);
         const byUnit = new Map();
         for (const row of summaryRows) byUnit.set(row.unit, (byUnit.get(row.unit) ?? 0) + row.stock);
@@ -1752,6 +1753,56 @@ byId("logout").onclick = async () => {
     }
 };
 initialize().catch(showError);
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

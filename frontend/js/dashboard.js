@@ -862,12 +862,13 @@ function renderCart() {
     }, "primary"));
 }
 
+// Derive the payment display status without altering the order.
 function orderPaymentStatus(order) {
     const { payment, ...details } = order;
     const balance = order.balance ?? Number(order.total) - Number(order.paid);
-    const status = order.status === "CANCELLED" || (order.status === "PENDING" && Number(order.paid) === 0)
-        ? order.status :
-        balance <= 0 ? "Paid" : Number(order.paid) > 0 ? "Partially paid" : "Unpaid";
+    const keepOrderStatus = order.status === "CANCELLED" || (order.status === "PENDING" && Number(order.paid) === 0);
+    const status = keepOrderStatus ? order.status
+        : balance <= 0 ? "Paid" : Number(order.paid) > 0 ? "Partially paid" : "Unpaid";
     return { ...details, payment, payment_status: status };
 }
 
@@ -965,6 +966,7 @@ async function supplierReturns(history, pageVersion) {
     });
 }
 
+// Display an order, its payments, receipt actions and allowed transitions.
 async function orderDetail(tab, id) {
     const result = await request(tab + "/detail?id=" + id);
     const order = result.order;
@@ -1009,6 +1011,7 @@ function quantityUnit(field, unit = "pcs") {
     field.setAttribute("aria-label", "Quantity (" + unit + ")");
 }
 
+// Convert packages to base quantities while keeping decimal and integer validation.
 function basePurchaseQuantity(quantity, unitsPerPackage, unit) {
     if (!unitsPerPackage) return quantity;
     const packages = Number(quantity);
@@ -1016,9 +1019,10 @@ function basePurchaseQuantity(quantity, unitsPerPackage, unit) {
     if (!Number.isInteger(packages) || packages < 1 || !Number.isFinite(factor) || factor <= 0)
         throw new Error("Enter a whole package count and a positive amount per package.");
     const thousandths = Math.round(factor * 1000);
-    if (Math.abs(factor - thousandths / 1000) > 1e-9 || !Number.isSafeInteger(packages * thousandths))
+    const totalThousandths = packages * thousandths;
+    if (Math.abs(factor - thousandths / 1000) > 1e-9 || !Number.isSafeInteger(totalThousandths))
         throw new Error("Use up to three decimals for the amount per package.");
-    const total = packages * thousandths / 1000;
+    const total = totalThousandths / 1000;
     if (unit === "pcs" && !Number.isInteger(total))
         throw new Error("Quantity in pcs must be a whole number.");
     return String(total);
@@ -1104,6 +1108,7 @@ function setupOrderDueDate(element) {
     updateDueDate();
 }
 
+// Render sales and purchases, including outstanding balances and order forms.
 async function orderTab(tab, rows, pageVersion, purchaseProductId, purchaseShopId) {
     const sale = tab === "sales";
     if (user.role !== "CUSTOMER") {

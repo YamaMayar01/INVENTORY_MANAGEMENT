@@ -1,0 +1,51 @@
+* { box-sizing: border-box; }
+
+body {
+    display: grid;
+    min-height: 100vh;
+    margin: 0;
+    padding: 24px;
+    place-items: center;
+    background: #fff;
+    color: #111;
+    font: 16px/1.5 "Segoe UI", Arial, sans-serif;
+}
+
+main { width: min(100%, 420px); }
+h1 { margin: 0 0 20px; line-height: 1.2; }
+form { display: grid; gap: 8px; margin-bottom: 16px; }
+input, button { font: inherit; color: inherit; background: transparent; }
+
+input {
+    width: 100%;
+    min-width: 0;
+    margin-bottom: 6px;
+    padding: 8px 10px;
+    border: 1px solid #111;
+    border-radius: 4px;
+}
+
+button {
+    justify-self: start;
+    padding: 7px 14px;
+    border: 1px solid #111;
+    border-radius: 4px;
+    font-weight: 650;
+    cursor: pointer;
+}
+
+a { color: inherit; }
+a:hover { text-decoration-thickness: 2px; }
+input:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid #111; outline-offset: 2px; }
+.switch-text, .message { margin: 4px 0; }
+.message:empty { display: none; }
+#authContainer .register, #authContainer.active .login { display: none; }
+#authContainer.active .register { display: grid; }
+
+.welcome { width: min(100%, 620px); }
+.welcome h1 { margin: 0; font-size: clamp(1.75rem, 5vw, 2.5rem); }
+.welcome p { margin: 12px 0 24px; }
+.welcome .system-name { margin-bottom: 0; font-size: 1.125rem; font-weight: 650; }
+.welcome nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; text-align: center; }
+.welcome nav a { padding: 12px; font-weight: 650; }
+@media (max-width: 450px) { .welcome nav { grid-template-columns: 1fr; } }

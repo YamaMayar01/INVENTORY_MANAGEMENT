@@ -796,6 +796,7 @@ function products(rows, summaryRows = rows) {
     }, ["item"]);
 }
 
+// Show the number of distinct cart entries.
 function updateCartLabel() {
     const label = document.querySelector('[data-tab="cart"]');
     if (label) label.textContent = "Cart (" + cart.size + ")";
@@ -805,6 +806,7 @@ function roundCartQuantity(quantity) {
     return Math.round(quantity * 1000) / 1000;
 }
 
+// Validate quantities before applying cart actions.
 function cartQuantityAction(row, label, available, apply) {
     const controls = node("div", undefined, "actions");
     const field = input("quantity", "integer");
@@ -830,6 +832,7 @@ function cartQuantityAction(row, label, available, apply) {
     return controls;
 }
 
+// List cart items and submit the selected shop order.
 function renderCart() {
     const box = card(content, "Items");
     const items = [...cart.values()];
@@ -844,8 +847,8 @@ function renderCart() {
         })]
     }, ["id"]);
     if (!items.length) return;
-    box.append(node("p", "Estimated subtotal before discount: " +
-        items.reduce((sum, row) => sum + row.price * row.count, 0).toFixed(2) + " AFG"));
+    const subtotal = items.reduce((sum, row) => sum + row.price * row.count, 0);
+    box.append(node("p", "Estimated subtotal before discount: " + subtotal.toFixed(2) + " AFG"));
     box.append(button("Place order", async () => {
         if (!confirm("Place this order and reserve the selected stock?")) return;
         const result = await mutate("sales/add", {

@@ -23,6 +23,7 @@ let options;
 const filters = { q: "", category: "", period: "day" };
 const cart = new Map();
 
+// Create elements using textContent rather than injecting HTML.
 function node(tag, text, className) {
     const element = document.createElement(tag);
     if (text !== undefined) element.textContent = text;
@@ -30,6 +31,7 @@ function node(tag, text, className) {
     return element;
 }
 
+// Run one asynchronous button action at a time and report errors.
 function button(text, action, className) {
     const element = node("button", text, className);
     element.type = "button";
@@ -61,11 +63,11 @@ function heading(key) {
 
 function display(key, value) {
     if (value == null) return "—";
-    if (key === "discount" && activeTab === "discounts") return value + "%";
-    if (key === "discount" && activeTab === "notifications") return value + "%";
+    if (key === "discount" && ["discounts", "notifications"].includes(activeTab)) return value + "%";
     return moneyColumns.has(key) || key === "discount" ? value + " AFG" : String(value);
 }
 
+// Render tables, optional actions, and stock status indicators.
 function table(parent, rows, actions = {}, hidden = []) {
     if (!rows.length) {
         parent.append(node("p", "No records found.", "empty"));
@@ -193,6 +195,7 @@ function fieldLabel(key) {
     return heading(key.replace(/_id$/, ""));
 }
 
+// Build forms from field definitions and submit their values.
 function form(parent, title, definitions, submit, values = {}, optional = [], extra) {
     const box = card(parent, title);
     const element = node("form");
@@ -228,6 +231,7 @@ function form(parent, title, definitions, submit, values = {}, optional = [], ex
     return element;
 }
 
+// Send a write request and refresh the current view when requested.
 async function mutate(path, data, refresh = true) {
     const result = await request(path, data);
     if (refresh) {
@@ -1747,10 +1751,6 @@ byId("logout").onclick = async () => {
     }
 };
 initialize().catch(showError);
-
-
-
-
 
 
 

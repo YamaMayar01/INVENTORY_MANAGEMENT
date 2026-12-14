@@ -1241,6 +1241,7 @@ async function orderTab(tab, rows, pageVersion, purchaseProductId, purchaseShopI
     }
 }
 
+// Provide daily, monthly and yearly report filters.
 function periods(parent) {
     const row = node("div", undefined, "toolbar");
     for (const [period, label] of [["day", "Daily"], ["month", "Monthly"], ["year", "Yearly"]]) {
@@ -1252,6 +1253,7 @@ function periods(parent) {
     parent.append(row);
 }
 
+// Render staff operations, shop and supplier management, warehouse and finance views.
 async function staffTab(tab, rows, pageVersion) {
     if (tab === "shops" || tab === "suppliers") {
         table(card(content), rows, {
@@ -1441,9 +1443,11 @@ async function staffTab(tab, rows, pageVersion) {
     }
 }
 
+// Render profit and loss totals and report controls from server data.
 function profitDashboard(report) {
     const { summary, transactions, date } = report;
-    const net = row => Number(row.net_profit) - Number(row.net_loss);
+    const netAmount = Number(summary.net_profit) - Number(summary.net_loss);
+    const netLabel = netAmount < 0 ? "Net Loss" : "Net Profit";
     const money = value => Number(value).toLocaleString("en", { maximumFractionDigits: 2 }) + " AFN";
     const intro = node("div", undefined, "overview-intro profit-intro");
     intro.append(node("p", "Dashboard › Finance › Profit & Loss"));
@@ -1453,7 +1457,7 @@ function profitDashboard(report) {
     inventoryMetrics(content, [
         ["Revenue", money(summary.revenue)], ["Cost of Sold Items", money(summary.cost_of_sold_items)],
         ["Gross Profit", money(summary.gross_profit)], ["Operating Expenses", money(summary.operating_expenses)],
-        [net(summary) < 0 ? "Net Loss" : "Net Profit", money(net(summary))]
+        [netLabel, money(netAmount)]
     ]);
     content.lastElementChild.classList.add("profit-metrics");
 
@@ -1476,7 +1480,7 @@ function profitDashboard(report) {
         ["Gross Profit", summary.gross_profit], ["Operating Expenses", summary.operating_expenses],
         ["Damage / Loss", summary.damage],
         ["Expenses after Gross Profit", Number(summary.operating_expenses) + Number(summary.damage)],
-        [net(summary) < 0 ? "Net Loss" : "Net Profit", net(summary)]
+        [netLabel, netAmount]
     ];
     const summaryCard = card(grid, "Profit & Loss Summary (" + periodName + ")");
     summaryCard.classList.add("profit-summary");
@@ -1517,6 +1521,7 @@ function notSellableLocations(locations, alerts) {
         .filter(location => Number(location.sellable_quantity) === 0);
 }
 
+// Load today's overview and ignore outdated responses after navigation.
 async function overview(current) {
     const [profit, operations, notices] = await Promise.all([
         request("profit/list?period=day"),

@@ -12,6 +12,7 @@ final class SaleReturns {
         staff(user);
         return switch (action) {
             case "list" -> list(db, 0);
+            case "add" -> add(db, user, data);
             default -> unknown();
         };
     }
@@ -30,4 +31,62 @@ final class SaleReturns {
             ORDER BY r.id DESC
             """, order, order);
     }
+
+    private static Object add(Connection db, User user, Map<String, String> data) throws SQLException {
+        long order = id(data, "order_id");
+        long product = id(data, "product_id");
+        long batch = id(data, "batch_id");
+        var sale = one(db, """
+            SELECT shop_id,received_at,cancelled_at
+            FROM IMS_ORDERS WHERE id=? AND kind='SALE' FOR UPDATE
+            """, order);
+        if (sale.get("received_at") == null || sale.get("cancelled_at") != null)
+            throw new Problem(409, "Only completed sales can be returned.");
+
+        var allocation = one(db, """
+            SELECT a.quantity,a.unit_cost,b.supplier_id,p.unit
+            FROM IMS_SALES_BATCH a
+            JOIN IMS_PRODUCT_BATCH b ON b.id=a.batch_id
+            JOIN IMS_PRODUCT p ON p.id=a.product_id
+            WHERE a.order_id=? AND a.product_id=? AND a.batch_id=?
+            """, order, product, batch);
+        var quantity = Inventory.productQuantity((String) allocation.get("unit"), field(data, "quantity"));
+        var returned = number(one(db, """
+            SELECT NVL(SUM(quantity),0) quantity FROM IMS_SALE_RETURN
+            WHERE order_id=? AND product_id=? AND batch_id=?
+            """, order, product, batch), "quantity");
+        if (returned.add(quantity).compareTo(number(allocation, "quantity")) > 0)
+            throw new Problem(409, "Return quantity exceeds the unreturned quantity for this batch.");
+
+        String reason = field(data, "reason");
+        if (reason.length() > 400) throw new Problem(400, "Use up to 400 characters for the return reason.");
+        String status = switch (field(data, "decision")) {
+            case "WARRANTY" -> "SUPPLIER_PENDING";
+            case "EXPIRED" -> "LOSS";
+            case "OTHER" -> "ON_HOLD";
+            default -> throw new Problem(400, "Choose how to handle the return.");
+        };
+        Object supplier = allocation.get("supplier_id");
+        if (status.equals("SUPPLIER_PENDING") && supplier == null)
+            throw new Problem(409, "The original batch has no recorded supplier.");
+
+        Long lossId = null;
+        if (status.equals("LOSS")) {
+            var loss = number(allocation, "unit_cost").multiply(quantity).setScale(2, RoundingMode.HALF_UP);
+            lossId = insert(db, """
+                INSERT INTO IMS_MOVEMENT (kind,product_id,shop_id,quantity,actor_id,reason,loss)
+                VALUES ('DAMAGE',?,?,?,?,?,?)
+                """, product, sale.get("shop_id"), quantity, user.id(),
+                "Customer return from sale #" + order + " (warranty expired)", loss);
+        }
+
+        long result = insert(db, """
+            INSERT INTO IMS_SALE_RETURN
+                (order_id,product_id,batch_id,supplier_id,quantity,reason,status,actor_id,loss_id)
+            VALUES (?,?,?,?,?,?,?,?,?)
+            """, order, product, batch, supplier, quantity, reason, status, user.id(), lossId);
+        return Map.of("id", result);
+    }
+
+
 }

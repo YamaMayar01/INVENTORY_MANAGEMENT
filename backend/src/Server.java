@@ -178,5 +178,39 @@ public class Server {
             default -> throw new Problem(404,"Unknown tab.");
         };
     }
-    
+        // Convert Oracle errors into useful frontend messages.
+    // Receive HTTP requests and return responses.
+    static void handleDatabaseError(HttpExchange exchange, SQLException error) throws IOException {
+        System.err.println("Oracle error " + error.getErrorCode() + ": " + error.getMessage());
+
+        if (error.getErrorCode() == 904 && String.valueOf(error.getMessage()).contains("\"WAREHOUSE\"")) {
+            send(exchange,503,"application/json",json(Map.of("error","Warehouse setup is missing. Run database/warehouse.sql using the same Oracle account as the application.")));
+            return;
+        }
+
+        if (error.getErrorCode() == 904 && String.valueOf(error.getMessage()).contains("\"STOCK_ALARM\"")) {
+            send(exchange,503,"application/json",json(Map.of("error","Stock alarm setup is missing. Run database/stock_alarm.sql as the application Oracle user.")));
+            return;
+        }
+
+        if (error.getErrorCode() == 904 && String.valueOf(error.getMessage()).contains("\"MAX_QUANTITY\"")) {
+            send(exchange,503,"application/json",json(Map.of("error","Maximum quantity setup is missing. Run database/warehouse.sql using the same Oracle account as the application.")));
+            return;
+        }
+
+        if (error.getErrorCode() == 1 && String.valueOf(error.getMessage()).contains("IMS_SINGLE_WAREHOUSE")) {
+            send(exchange,409,"application/json",json(Map.of("error","A central warehouse already exists. Add a retail shop or use the existing warehouse.")));
+            return;
+        }
+
+        int status = Set.of(1,1400,1438,2290,2291,2292,12899).contains(error.getErrorCode()) ? 409 : 503;
+
+        if (error.getErrorCode() == 2290 && String.valueOf(error.getMessage()).contains("IMS_STOCK_MAX_QTY_CK")) {
+            send(exchange,409,"application/json",json(Map.of("error","The resulting stock would exceed the maximum quantity for this product and shop.")));
+            return;
+        }
+
+        send(exchange,status,"application/json",json(Map.of("error",status==409 ? "Data conflicts with an existing record or a field limit." : "Oracle request failed. Check the server terminal.")));
+    }
+
 }

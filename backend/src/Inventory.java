@@ -11,20 +11,14 @@ import static com.inventory.Server.*;
 
 class Inventory {
 
-    // Main method
-    static Object run(Connection db, User user,
-                      String action, Map<String, String> data)
-                      throws SQLException {
+    // Route inventory requests after checking staff access.
+    static Object run(Connection db, User user, String action, Map<String, String> data)
+            throws SQLException {
 
         staff(user);
 
         if (action.equals("list")) {
-
-            if ("1".equals(data.get("warehouse"))) {
-                return warehouseList(db);
-            }
-
-            return list(db);
+            return "1".equals(data.get("warehouse")) ? warehouseList(db) : list(db);
         }
 
         if (action.equals("delete")) {

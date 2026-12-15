@@ -1,0 +1,1778 @@
+const byId = (id) => document.getElementById(id);
+const content = byId("content");
+const detail = byId("detail");
+const titles = {
+    overview: "Dashboard",
+    products: "Products", inventory: "Warehouse Inventory", sales: "Sales Orders",
+    purchase: "Purchase Orders", returns: "Customer Returns", "supplier-returns": "Supplier Returns", shops: "Shops", suppliers: "Suppliers",
+    employees: "Employee List", admins: "Administrators", customers: "Customers",
+    discounts: "Discounts", profit: "Profit & Loss", damage: "Damaged Products",
+    operations: "Daily Operations", notifications: "Notifications",
+    batches: "Product Batches", transfers: "Stock Transfers", expenses: "Expenses", payroll: "Payroll"
+};
+const moneyColumns = new Set([
+    "price", "cost", "unit_price", "subtotal", "total", "paid", "balance", "amount",
+    "loss", "damage", "revenue", "cost_of_sold_items", "gross_profit", "total_expenses", "net_profit",
+    "net_loss", "net", "gross", "purchases", "unit_cost", "operating_expenses", "expenses"
+]);
+const administration = ["shops", "employees", "admins", "discounts", "profit", "expenses", "payroll"];
+let user;
+let activeTab;
+let version = 0;
+let options;
+const filters = { q: "", category: "", period: "day" };
+const cart = new Map();
+
+// Create elements using textContent rather than injecting HTML.
+function node(tag, text, className) {
+    const element = document.createElement(tag);
+    if (text !== undefined) element.textContent = text;
+    if (className) element.className = className;
+    return element;
+}
+
+// Run one asynchronous button action at a time and report errors.
+function button(text, action, className) {
+    const element = node("button", text, className);
+    element.type = "button";
+    element.addEventListener("click", async () => {
+        element.disabled = true;
+        try {
+            await action();
+        } catch (error) {
+            showError(error);
+        } finally {
+            element.disabled = false;
+        }
+    });
+    return element;
+}
+
+function showError(error) {
+    if (error.status === 401) {
+        location.href = "/";
+        return;
+    }
+    byId("status").textContent = error.message;
+    if (detail.open) byId("dialogStatus").textContent = error.message;
+}
+
+function heading(key) {
+    return key.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function display(key, value) {
+    if (value == null) return "—";
+    if (key === "discount" && ["discounts", "notifications"].includes(activeTab)) return value + "%";
+    return moneyColumns.has(key) || key === "discount" ? value + " AFG" : String(value);
+}
+
+// Render tables, optional actions, and stock status indicators.
+function table(parent, rows, actions = {}, hidden = []) {
+    if (!rows.length) {
+        parent.append(node("p", "No records found.", "empty"));
+        return;
+    }
+    const keys = Object.keys(rows[0]).filter((key) => !hidden.includes(key));
+    const wrap = node("div", undefined, "table-wrap");
+    const grid = node("table");
+    const head = grid.createTHead().insertRow();
+    for (const key of keys) head.append(node("th", heading(key)));
+    if (actions.addStock) head.append(node("th", "Stock Transfer"));
+    if (actions.buttons) head.append(node("th", "Actions"));
+    const body = grid.createTBody();
+    for (const row of rows) {
+        const line = body.insertRow();
+        for (const key of keys) {
+            const cell = line.insertCell();
+            const custom = actions.cell?.(key, row);
+            if (custom) cell.append(custom);
+            else if (actions.key === key) cell.append(button(display(key, row[key]), () => actions.open(row), "link"));
+            else if (Array.isArray(row[key])) {
+                row[key].forEach((value, index) => {
+                    const status = row.stock_status?.[index];
+                    const marked = ["stock_at_shop", "stock_status"].includes(key)
+                        && ["Low stock", "Out of stock", "Not sellable"].includes(status);
+                    const color = marked ? (status === "Low stock" ? "stock-low" : "stock-warning")
+                        : key === "stock_status" && status === "In stock" ? "stock-available" : undefined;
+                    const item = node("div");
+                    item.append(node("span", display(key, value), color ? "stock-badge " + color : undefined));
+                    cell.append(item);
+                });
+            } else {
+                const warning = ["quantity", "stock_status"].includes(key)
+                    && ["Low stock", "Out of stock"].includes(row.stock_status);
+                const color = warning ? "stock-warning"
+                    : key === "stock_status" && row.stock_status === "In stock" ? "stock-available" : "";
+                if (color) cell.append(node("span", display(key, row[key]), "stock-badge " + color));
+                else cell.textContent = display(key, row[key]);
+            }
+        }
+        if (actions.addStock) line.insertCell().append(actions.addStock(row));
+        if (actions.buttons) line.insertCell().append(...actions.buttons(row));
+    }
+    wrap.append(grid);
+    parent.append(wrap);
+}
+
+function card(parent, title) {
+    const element = node("section", undefined, "card");
+    if (title) element.append(node("h2", title));
+    parent.append(element);
+    return element;
+}
+
+function activityTable(parent, entries) {
+    const rows = entries.map(({ name, action, created_at, details }) => {
+        const audit = details?.match(/^(\w+) (INSERT|UPDATE|DELETE) \| ROW (.+?) \| COLUMNS (.+)$/);
+        return {
+            name, action, table: audit?.[1], record: audit?.[3], created_at,
+            operation: audit?.[2], columns: audit?.[4].split(","), details
+        };
+    });
+    table(parent, rows, {
+        buttons: (row) => row.details ? [button("View details", () => {
+            const body = openDetail("Activity details");
+            table(card(body), [{
+                name: row.name, action: row.action, table: row.table, operation: row.operation,
+                record: row.record, created_at: row.created_at
+            }]);
+            const listSection = card(body, row.columns ? "Affected columns" : "Details");
+            if (row.columns) {
+                const list = node("ul");
+                for (const column of row.columns) list.append(node("li", column.trim()));
+                listSection.append(list);
+            } else {
+                listSection.append(node("p", row.details));
+            }
+        })] : []
+    }, ["operation", "columns", "details"]);
+}
+
+function sections(parent, result) {
+    for (const [title, rows] of Object.entries(result)) {
+        table(card(parent, heading(title)), Array.isArray(rows) ? rows : [rows]);
+    }
+}
+
+function openDetail(title, receipt = false) {
+    detail.classList.remove("adjust-stock-dialog");
+    const body = byId("detailBody");
+    const status = node("p");
+    status.id = "dialogStatus";
+    status.setAttribute("role", "status");
+    body.replaceChildren(node("h2", title), status);
+    byId("print").hidden = !receipt;
+    if (!detail.open) detail.showModal();
+    return body;
+}
+
+function choices(rows, key = "name") {
+    return rows.map((row) => [row.id, row[key]]);
+}
+
+function input(key, definition) {
+    let field;
+    if (Array.isArray(definition)) {
+        field = node("select");
+        for (const [value, label] of definition) field.append(new Option(label, value));
+    } else {
+        field = node("input");
+        field.type = definition === "money" || definition === "integer" ? "number" : definition;
+        if (field.type === "number") {
+            field.min = "0";
+            field.step = definition === "money" ? "0.01" : "1";
+        }
+    }
+    field.name = key;
+    return field;
+}
+
+function fieldLabel(key) {
+    if (["price", "cost", "amount"].includes(key)) return heading(key) + " (AFG)";
+    if (key === "discount") return "Discount (%)";
+    if (key === "monthly_salary") return "Monthly Salary (AFN)";
+    return heading(key.replace(/_id$/, ""));
+}
+
+// Build forms from field definitions and submit their values.
+function form(parent, title, definitions, submit, values = {}, optional = [], extra) {
+    const box = card(parent, title);
+    const element = node("form");
+    for (const [key, definition] of Object.entries(definitions)) {
+        const label = node("label", fieldLabel(key));
+        const field = input(key, definition);
+        if (values[key] != null) field.value = definition === "date" ? String(values[key]).slice(0, 10) : values[key];
+        field.required = !optional.includes(key);
+        if (key === "password" || key === "confirm_password") field.autocomplete = "new-password";
+        label.append(field);
+        element.append(label);
+    }
+    if (extra) extra(element);
+    const save = node("button", "Save", "primary");
+    save.type = "submit";
+    const feedback = node("p", "", "wide");
+    feedback.setAttribute("role", "status");
+    element.append(save, feedback);
+    element.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        save.disabled = true;
+        feedback.textContent = "";
+        try {
+            await submit(Object.fromEntries(new FormData(element)), element);
+        } catch (error) {
+            feedback.textContent = error.message;
+            showError(error);
+        } finally {
+            save.disabled = false;
+        }
+    });
+    box.append(element);
+    return element;
+}
+
+// Send a write request and refresh the current view when requested.
+async function mutate(path, data, refresh = true) {
+    const result = await request(path, data);
+    if (refresh) {
+        if (detail.open) detail.close();
+        await load(activeTab);
+        byId("status").textContent = result.loss != null ? "Recorded loss: " + result.loss + " AFG" : (result.message || "Saved.");
+    }
+    return result;
+}
+
+const accountFields = { name: "text", username: "text", email: "email", phone: "tel", address: "text", password: "password", confirm_password: "password" };
+const accountEdit = { name: "text", email: "email", phone: "tel", address: "text" };
+
+function search(parent, placeholder) {
+    const row = node("div", undefined, "toolbar");
+    const field = node("input");
+    field.type = "search";
+    field.value = filters.q;
+    field.placeholder = placeholder;
+    field.setAttribute("aria-label", placeholder);
+    const run = () => {
+        filters.q = field.value;
+        return load(activeTab);
+    };
+    field.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") run();
+    });
+    row.append(field, button("Search", run));
+    parent.append(row);
+}
+
+// Handle customer profile and staff account administration.
+async function accounts(tab, rows) {
+    if (user.role === "CUSTOMER") {
+        form(content, "My profile", { ...accountEdit, password: "password" }, (data) => mutate("customers/edit", data), rows[0], ["password"]);
+        return;
+    }
+    const isCustomerTab = tab === "customers";
+    const salaryFields = isCustomerTab ? {} : { monthly_salary: "money" };
+    const salaryCell = (key, row) => key === "monthly_salary"
+        ? node("span", row.monthly_salary == null ? "Not set" : Number(row.monthly_salary).toLocaleString("en") + " AFN")
+        : null;
+    const box = card(content);
+    search(box, "Search by name");
+    const preview = async (row) => {
+        const result = await request(tab + "/detail?id=" + row.id);
+        if (!isCustomerTab && !Object.hasOwn(result, "monthly_salary")) {
+            throw new Error("Restart the Java server with START.bat and open its printed address to view or edit salaries.");
+        }
+        const body = openDetail(result.name);
+        table(card(body), [result], { cell: salaryCell }, ["parent_id"]);
+        if (isCustomerTab) {
+            const history = await request("customers/history?id=" + row.id);
+            sections(body, history);
+            reportActions(body, "Customer purchase history " + result.name, history);
+        }
+        if (tab === "admins" && row.can_change_root_password) {
+            const passwordForm = form(body, "Change root password", {
+                current_password: "password", password: "password", confirm_password: "password"
+            }, (data) => mutate("admins/change-root-password", data));
+            passwordForm.elements.current_password.autocomplete = "current-password";
+            form(body, "Set monthly salary", salaryFields,
+                data => mutate("admins/set-root-salary", { ...data, id: row.id }), result);
+        }
+        if (user.role === "ADMIN" && (tab !== "admins" || row.can_manage)) {
+            form(body, "Edit account", { ...accountEdit, ...salaryFields }, (data) => mutate(tab + "/edit", { ...data, id: row.id }), result,
+                ["email", "phone", "address", "monthly_salary"]);
+            form(body, "Reset password", { password: "password", confirm_password: "password" },
+                (data) => mutate(tab + "/reset-password", { ...data, id: row.id }));
+        }
+    };
+    table(box, rows, {
+        key: "name", open: preview, cell: salaryCell,
+        buttons: user.role === "ADMIN" ? (row) => tab === "admins" && !row.can_manage ? [] : [button("Delete", async () => {
+            if (confirm("Disable " + row.name + "'s account?")) await mutate(tab + "/delete", { id: row.id });
+        })] : undefined
+    }, ["id", "password", "can_manage", "can_change_root_password"]);
+    if (user.role === "ADMIN") form(content, "Add account", { ...accountFields, ...salaryFields }, (data) => mutate(tab + "/add", data),
+        {}, ["email", "phone", "address"]);
+}
+
+// Build search, category, shop and stock-status filters.
+function productFilters(parent) {
+    const bar = node("form", undefined, "product-filters");
+    const query = input("q", "search");
+    query.value = filters.q;
+    query.placeholder = "Search products";
+    query.setAttribute("aria-label", "Search products");
+
+    const addFilter = (name, label, values) => {
+        const labelElement = node("label", label);
+        const select = input(name, values);
+        select.value = String(filters[name] ?? "");
+        select.addEventListener("change", () => bar.requestSubmit());
+        labelElement.append(select);
+        bar.append(labelElement);
+    };
+
+    const categories = [];
+    const appendCategories = (parentId, depth) => {
+        for (const category of options.categories.filter(item => item.parent_id == parentId)) {
+            categories.push([category.id, "\u00a0\u00a0".repeat(depth) + category.name]);
+            appendCategories(category.id, depth + 1);
+        }
+    };
+    appendCategories(null, 0);
+
+    const searchButton = node("button", "Search");
+    searchButton.type = "submit";
+    const searchGroup = node("div", undefined, "product-search");
+    searchGroup.append(query, searchButton);
+    bar.append(searchGroup);
+    addFilter("category", "Category", [["", "All categories"], ...categories]);
+    addFilter("shop", "Shop", [["", "All shops"],
+        ...choices(options.shops.filter(shop => Number(shop.warehouse) === 0))]);
+    if (user.role !== "CUSTOMER") addFilter("stockStatus", "Status", [
+        ["", "All statuses"], ["In stock", "In stock"], ["Low stock", "Low stock"],
+        ["Out of stock", "Out of stock"], ["Not sellable", "Not sellable"]
+    ]);
+    bar.addEventListener("submit", event => {
+        event.preventDefault();
+        Object.assign(filters, Object.fromEntries(new FormData(bar)));
+        load("products");
+    });
+    parent.append(bar);
+}
+
+// Combine product and location stock records without changing stock rules.
+function productStockRows(records, stocks, shopId, includeWarehouse = false) {
+    const byProduct = new Map();
+    for (const stock of stocks) {
+        const id = String(stock.product_id);
+        if (!byProduct.has(id)) byProduct.set(id, []);
+        byProduct.get(id).push(stock);
+    }
+    const currency = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
+    return records.flatMap(product => {
+        const warehouseStock = byProduct.get(String(product.id)) ?? [];
+        const hasWarehouseStock = warehouseStock.some(location =>
+            Number(location.warehouse) === 1 && Number(location.quantity) > 0);
+        const hasRetailStock = warehouseStock.some(location =>
+            Number(location.warehouse) === 0 && Number(location.quantity) > 0);
+        if (!includeWarehouse && hasWarehouseStock && !hasRetailStock) return [];
+        const stockLocations = warehouseStock.filter(location => (includeWarehouse || Number(location.warehouse) === 0)
+            && (!shopId || String(location.shop_id) === String(shopId)));
+        if (shopId && !stockLocations.length) return [];
+        const inventoryQuantity = stockLocations.reduce((sum, location) => sum + Number(location.quantity), 0);
+        const prices = (stockLocations.length ? stockLocations : [product])
+            .map(location => Number(location.price ?? product.price));
+        const minimum = Math.min(...prices);
+        const maximum = Math.max(...prices);
+        return [{
+            id: product.id,
+            product: product.name,
+            category: product.category,
+            unit: product.unit ?? "pcs",
+            supplier: product.supplier,
+            purchase_cost: currency.format(Number(product.cost)) + " AFN",
+            sale_price: currency.format(minimum) + (minimum === maximum ? "" : "–" + currency.format(maximum)) + " AFN",
+            stock: inventoryQuantity,
+            total_inventory: inventoryQuantity,
+            sellable: stockLocations.reduce((total, location) => total + Number(location.sellable_quantity), 0),
+            shop: stockLocations.map(location => location.shop),
+            stock_at_shop: stockLocations.map(location => location.quantity),
+            sellable_at_shop: stockLocations.map(location => location.sellable_quantity),
+            alarm_at_shop: stockLocations.map(location => location.alarm ?? "Not set"),
+            stock_status: stockLocations.map(location => {
+                const quantity = Number(location.quantity);
+                if (quantity === 0) return "Out of stock";
+                if (Number(location.sellable_quantity) === 0) return "Not sellable";
+                return location.alarm != null && quantity <= Number(location.alarm) ? "Low stock" : "In stock";
+            }),
+            maximum_quantity: stockLocations.map(location => location.max_quantity ?? "Not set"),
+            item: { ...product, warehouse_stock: warehouseStock, stock_locations: stockLocations }
+        }];
+    });
+}
+
+// Prepare transfers, purchases or approved stock corrections.
+function addStockButton(row) {
+    return button("Restock", async () => {
+        const current = await request("inventory/list");
+        const shops = options.shops;
+        const byLocation = new Map(current.filter(stock => String(stock.product_id) === String(row.id))
+            .map(stock => [String(stock.shop_id), stock]));
+        const amountAt = shop => Number(byLocation.get(String(shop))?.quantity ?? 0);
+        const unit = row.unit ?? "pcs";
+        const amountLabel = amount => Number(amount).toLocaleString("en", { maximumFractionDigits: 3 }) + " " + unit;
+        const total = shops.reduce((sum, shop) => sum + amountAt(shop.id), 0);
+        const body = openDetail("Adjust Stock");
+        detail.classList.add("adjust-stock-dialog");
+        const product = card(body, row.name);
+        product.classList.add("adjust-product");
+        product.append(node("p", "Product ID " + row.id + " · " + row.category + " · " + unit));
+        const stockTotals = node("div", undefined, "adjust-totals");
+        product.append(stockTotals);
+        const adjustmentTypes = node("fieldset", undefined, "adjust-types");
+        adjustmentTypes.append(node("legend", "Adjustment Type"));
+        body.append(adjustmentTypes);
+
+        const layout = node("div", undefined, "stock-management");
+        const controls = node("div");
+        const preview = card(layout, "Stock Preview");
+        layout.prepend(controls);
+        body.append(layout);
+        const methods = [["warehouse", "From Warehouse"], ["shop", "From Another Shop"], ["purchase", "New Purchase"]];
+        if (user.role === "ADMIN") methods.push(["reduce", "Reduce Stock"]);
+        const destination = shops.find(shop => String(shop.id) === String(filters.shop))
+            ?? shops.find(shop => row.stock_locations.some(stock => String(stock.shop_id) === String(shop.id)))
+            ?? shops.find(shop => Number(shop.warehouse) === 0) ?? shops[0];
+
+        const editor = form(controls, "Stock Movement", {
+            target_shop: choices(shops),
+            method: methods,
+            quantity: "integer",
+            reason: "text",
+            notes: "text"
+        }, async data => {
+            const target = data.target_shop;
+            const selected = data.method ?? adjustment;
+            if (selected === "purchase") {
+                detail.close();
+                await load("purchase", row.id, target);
+                return;
+            }
+            if (selected === "reduce") {
+                if (!confirm("Approve this stock correction for " + row.name + "?")) return;
+                await mutate("inventory/correct-stock", {
+                    shop_id: target, product_id: row.id, expected_stock: amountAt(target),
+                    quantity: data.quantity, mode: selected, reason: data.reason, confirmed: "1"
+                });
+                return;
+            }
+            await mutate("transfers/add", {
+                shop_id: selected.slice("location:".length),
+                target_shop: target, product_id: row.id,
+                quantity: data.quantity, reason: data.reason ?? "", notes: data.notes
+            }, false);
+            detail.close();
+            await load("transfers");
+            byId("status").textContent = "Transfer saved. Select Complete transfer to move the stock.";
+        }, { target_shop: destination?.id }, ["notes"]);
+        const { target_shop: target, method, quantity, reason, notes } = editor.elements;
+        target.closest("label").firstChild.textContent = "Destination";
+        method.closest("label").firstChild.textContent = "Stock source or correction";
+        reason.maxLength = 120;
+        notes.maxLength = 400;
+        const submit = editor.querySelector('button[type="submit"]');
+        const availability = node("p", "", "stock-availability");
+        let adjustment = "add";
+
+        const showField = (field, show) => {
+            field.disabled = !show;
+            field.closest("label").style.display = show ? "" : "none";
+        };
+        const update = () => {
+            const correctionMode = adjustment === "reduce";
+            const adding = adjustment === "add";
+            const sourceMethods = correctionMode ? methods.filter(([key]) => key === adjustment) : [
+                ...shops.filter(shop => String(shop.id) !== target.value).map(shop => [
+                    "location:" + shop.id,
+                    (Number(shop.warehouse) === 1 ? "Warehouse" : "Shop") + " · " +
+                        shop.name + " · " + amountLabel(amountAt(shop.id))
+                ]),
+                ...(adding ? [["purchase", "New Purchase"]] : [])
+            ];
+            method.closest("label").firstChild.textContent = "Stock Source";
+            const selectedMethod = method.value;
+            method.replaceChildren(...sourceMethods.map(([key, label]) => new Option(label, key)));
+            if (sourceMethods.some(([key]) => key === selectedMethod)) method.value = selectedMethod;
+            showField(method, !correctionMode);
+            const purchase = method.value === "purchase";
+            const correction = method.value === "reduce";
+            const transfer = !purchase && !correction;
+            const sourceId = method.value.startsWith("location:") ? method.value.slice("location:".length) : "";
+            showField(quantity, !purchase);
+            showField(reason, correction);
+            showField(notes, transfer);
+            quantityUnit(quantity, unit);
+            quantity.closest("label").firstChild.textContent = (transfer ? "Transfer Quantity" : "Quantity") + " (" + unit + ")";
+            const sourceStock = amountAt(sourceId);
+            const targetStock = amountAt(target.value);
+            const count = Number(quantity.value);
+            const warehouseTotal = shops.filter(shop => Number(shop.warehouse) === 1)
+                .reduce((sum, shop) => sum + amountAt(shop.id), 0);
+            const targetName = shops.find(shop => String(shop.id) === target.value)?.name ?? "Destination";
+            stockTotals.replaceChildren();
+            for (const [label, value] of [
+                ["Total Stock", total], ["Warehouse", warehouseTotal], [targetName, targetStock]
+            ]) {
+                const metric = node("div");
+                const text = node("span");
+                text.append(node("small", label), node("strong", amountLabel(value)));
+                metric.append(text);
+                stockTotals.append(metric);
+            }
+            const maxStock = byLocation.get(target.value)?.max_quantity;
+            let error = "";
+            if (transfer && !sourceId) error = "Choose a source location.";
+            else if (transfer && sourceStock <= 0) error = "No stock is available at this source.";
+            else if (transfer && count > sourceStock) error = "Quantity exceeds available source stock.";
+            else if (transfer && maxStock != null && targetStock + count > Number(maxStock))
+                error = "This transfer would exceed the destination stock limit.";
+            else if (correction && quantity.value && (count <= 0 || count > targetStock))
+                error = "Use a transfer or purchase for increases. A correction must reduce the recorded stock.";
+            quantity.setCustomValidity(error);
+            submit.disabled = Boolean(error);
+            submit.textContent = purchase ? "Create Purchase Order" : correction ? "Confirm correction" : "Update Stock";
+            availability.textContent = error || (transfer ? "Available at source: " + amountLabel(sourceStock)
+                : purchase ? "Stock is added when the purchase order is received."
+                : "Current stock: " + amountLabel(targetStock));
+            availability.classList.toggle("stock-warning", Boolean(error));
+            preview.replaceChildren(node("h2", "Stock Preview"));
+
+            const valid = !error && !purchase && quantity.value && quantity.validity.valid && target.value;
+            const change = valid ? (transfer ? count : -count) : 0;
+            const nameOf = id => shops.find(shop => String(shop.id) === id)?.name ?? "—";
+            const delta = value => value === 0 ? "—" : (value > 0 ? "+" : "") + amountLabel(value);
+            const previewRows = [];
+            if (transfer && sourceId) previewRows.push({
+                location: nameOf(sourceId), current_stock: amountLabel(sourceStock),
+                change: delta(-change), new_stock: amountLabel(sourceStock - change)
+            });
+            previewRows.push({ location: nameOf(target.value), current_stock: amountLabel(targetStock),
+                change: delta(change), new_stock: amountLabel(targetStock + change) });
+            previewRows.push({ location: "Total Stock", current_stock: amountLabel(total),
+                change: delta(transfer || purchase ? 0 : change), new_stock: amountLabel(transfer || purchase ? total : total + change) });
+            table(preview, previewRows, { cell: (key, entry) => {
+                if (key !== "change" || entry.change === "—") return null;
+                return node("strong", entry.change, entry.change.startsWith("+") ? "stock-delta-up" : "stock-delta-down");
+            } });
+            preview.append(availability);
+        };
+        const types = [["add", "Add Stock"], ["reduce", "Reduce Stock"], ["transfer", "Transfer Stock"]];
+        for (const [value, title] of types) {
+            if (value === "reduce" && user.role !== "ADMIN") continue;
+            const label = node("label");
+            const radio = input("adjustment_type", "radio");
+            radio.value = value;
+            radio.checked = value === adjustment;
+            radio.addEventListener("change", () => {
+                adjustment = value;
+                update();
+            });
+            label.prepend(radio);
+            label.append(node("strong", title));
+            adjustmentTypes.append(label);
+        }
+        const footer = node("div", undefined, "adjust-footer wide");
+        const cancel = button("Cancel", () => detail.close());
+        footer.append(cancel, submit);
+        editor.append(footer);
+        editor.addEventListener("input", update);
+        editor.addEventListener("change", update);
+        update();
+    }, "add-stock-button");
+}
+
+// Sum either warehouse or retail stock.
+function quantityAtLocations(locations, warehouse) {
+    return locations.filter(location => (Number(location.warehouse) === 1) === warehouse)
+        .reduce((sum, location) => sum + Number(location.quantity), 0);
+}
+
+function inventoryMetrics(parent, values) {
+    const grid = node("div", undefined, "cards product-metrics");
+    for (const [label, value] of values) {
+        const tile = card(grid);
+        const metric = node("div", undefined, "product-metric-label");
+        metric.append(node("span", label), node("strong", String(value)));
+        tile.append(metric);
+    }
+    parent.append(grid);
+}
+
+function productAvailability(row) {
+    if (!row.stock) return "Out of stock";
+    if (!row.sellable) return "Not sellable";
+    return row.stock_status.includes("Low stock") ? "Low stock" : "In stock";
+}
+
+// Render product summaries, catalog details, settings and customer actions.
+function products(rows, summaryRows = rows) {
+    if (user.role !== "CUSTOMER") {
+        const tools = node("div", undefined, "product-list-intro");
+        tools.append(button("Add Product", async () => {
+            await load("purchase");
+            byId("purchaseNewProduct")?.elements.name.focus();
+        }, "primary"));
+        content.append(tools);
+        const byUnit = new Map();
+        for (const row of summaryRows) byUnit.set(row.unit, (byUnit.get(row.unit) ?? 0) + row.stock);
+        const shopStock = [...byUnit].filter(([, value]) => value > 0)
+            .map(([unit, value]) => value.toLocaleString("en", { maximumFractionDigits: 3 }) + " " + unit);
+        inventoryMetrics(content, [
+            ["Total Products", summaryRows.length], ["Shop Stock", shopStock.join(" · ") || "0"],
+            ["Low Stock", summaryRows.filter(row => productAvailability(row) === "Low stock").length],
+            ["Out of Stock", summaryRows.filter(row => productAvailability(row) === "Out of stock").length]
+        ]);
+    }
+    const box = card(content);
+    productFilters(box);
+    if (user.role !== "CUSTOMER") box.classList.add("product-list");
+    if (user.role === "CUSTOMER") {
+        table(box, rows, { buttons: (row) => {
+            const available = () => roundCartQuantity(Number(row.quantity) - (cart.get(row.id)?.count ?? 0));
+            return [cartQuantityAction(row, "Add to cart", available, amount => {
+                if (cart.size && cart.values().next().value.shop_id !== row.shop_id)
+                    throw new Error("Place a separate order for each shop.");
+                const count = roundCartQuantity((cart.get(row.id)?.count ?? 0) + amount);
+                cart.set(row.id, { ...row, count });
+                byId("status").textContent = amount + " " + (row.unit ?? "pcs") + " added to cart.";
+                updateCartLabel();
+            })];
+        } }, ["id", "shop_id"]);
+        return;
+    }
+    const fields = {
+        name: "text", category_id: choices(options.categories), supplier_id: choices(options.suppliers),
+        cost: "money", price: "money", alarm: "integer"
+    };
+    async function openProduct(row, initialView = "Batches") {
+        const item = row.item;
+        const requestVersion = version;
+        const batches = await request("batches/list?" + new URLSearchParams({ product_id: item.id }));
+        if (requestVersion !== version) return;
+
+        content.replaceChildren();
+        byId("title").textContent = "Product Details";
+
+        const header = card(content);
+        header.append(button("Back to Products", () => load("products")), node("h2", item.name),
+            node("p", "Category: " + row.category + " · Unit: " + row.unit + " · " + row.status));
+        const locations = item.warehouse_stock;
+        const stockByShop = new Map(locations.map(location => [String(location.shop_id), location]));
+        const retailLocations = options.shops.filter(shop => Number(shop.warehouse) === 0).map(shop => ({
+            shop_id: shop.id, shop: shop.name, quantity: 0, ...stockByShop.get(String(shop.id))
+        }));
+        const warehouse = quantityAtLocations(locations, true);
+        const shops = quantityAtLocations(locations, false);
+        inventoryMetrics(content, [["Warehouse", warehouse], ["Shops", shops], ["Total Inventory", warehouse + shops]]
+            .map(([label, value]) => [label, value.toLocaleString("en", { maximumFractionDigits: 3 }) + " " + row.unit]));
+
+        const detailCard = card(content);
+        const navigation = node("div", undefined, "toolbar");
+        const body = node("div");
+        detailCard.append(navigation, body);
+        const views = {
+            Batches: () => table(body, batches.map(batch => ({
+                batch_id: batch.batch_id, supplier: batch.supplier, shop: batch.shop, quantity: batch.quantity,
+                unit: batch.unit, unit_cost: batch.unit_cost, expiry_date: batch.expiry_date
+            }))),
+            Locations: () => table(body, locations.map(location => ({
+                shop: location.shop, stock: location.quantity, sellable: location.sellable_quantity,
+                alarm: location.alarm, maximum_quantity: Number(location.warehouse) === 0 ? location.max_quantity : null
+            }))),
+            Pricing: () => {
+                const shop = options.shops.find(entry => String(entry.id) === String(filters.shop));
+                table(body, [{ shop: shop?.name ?? "All shops", purchase_cost: row.purchase_cost, sale_price: row.sale_price }]);
+            },
+            Settings: () => {
+                table(body, [
+                    { setting: "Name", value: item.name },
+                    { setting: "Category", value: row.category },
+                    { setting: "Supplier", value: item.supplier },
+                    { setting: "Cost", value: display("cost", item.cost) },
+                    { setting: "Sale Price", value: display("price", item.price) },
+                    { setting: "Unit", value: row.unit },
+                    { setting: "Low Stock Limit", value: item.alarm ?? "To be configured" },
+                    ...retailLocations.map(location => ({
+                        setting: "Maximum Stock · " + location.shop, value: location.max_quantity ?? "Not set"
+                    })),
+                    { setting: "Status", value: "Active" }
+                ]);
+                if (user.role === "ADMIN" && item.unit === "pcs") {
+                    const correction = form(body, "Correct base unit", {
+                        unit: [["", "Select correct unit"], ["kg", "kg"], ["L", "L"]]
+                    }, async ({ unit }) => {
+                        if (confirm("Were all existing quantities and per-unit prices for " + item.name +
+                            " already recorded in " + unit + "? This changes the unit label for all past and current records.")) {
+                            await mutate("products/correct-unit", { id: item.id, unit });
+                        }
+                    });
+                    correction.querySelector('button[type="submit"]').textContent = "Correct unit";
+                }
+                const editFields = { ...fields };
+                const values = { ...item };
+                for (const location of retailLocations) {
+                    const field = "max_stock_" + location.shop_id;
+                    editFields[field] = "integer";
+                    values[field] = location.max_quantity;
+                }
+                form(body, "Edit product", editFields, data => mutate("products/edit", { ...data, id: item.id }),
+                    values, retailLocations.map(location => "max_stock_" + location.shop_id), element => {
+                        for (const location of retailLocations) {
+                            const field = element.elements["max_stock_" + location.shop_id];
+                            field.min = Math.max(1, Math.ceil(Number(location.quantity)));
+                            field.closest("label").firstChild.textContent = "Maximum Stock · " + location.shop;
+                        }
+                    });
+            }
+        };
+        const show = (label) => {
+            for (const tab of navigation.children) tab.classList.toggle("primary", tab.textContent === label);
+            body.replaceChildren();
+            views[label]();
+        };
+        for (const label of Object.keys(views)) navigation.append(button(label, () => show(label)));
+        show(initialView);
+    }
+
+    const visible = rows.map(row => ({
+        product: row.product, category: row.category, unit: row.unit, shop: row.shop.join(" · "),
+        purchase_cost: row.purchase_cost, sale_price: row.sale_price,
+        shop_stock: quantityAtLocations(row.item.stock_locations, false),
+        warehouse_stock: quantityAtLocations(row.item.warehouse_stock, true),
+        status: productAvailability(row), item: row.item
+    })).filter(row => !filters.stockStatus || row.status === filters.stockStatus);
+    table(box, visible, {
+        cell: (key, row) => {
+            if (key === "product") {
+                const label = node("div", undefined, "product-table-item");
+                label.append(button(row.product, () => openProduct(row), "link"), node("small", "Product ID " + row.item.id));
+                return label;
+            }
+            if (key === "status") {
+                return node("span", row.status, "stock-badge " + (row.status === "In stock" ? "stock-available" : row.status === "Low stock" ? "stock-low" : "stock-warning"));
+            }
+            return null;
+        },
+        buttons: row => {
+            const { item } = row;
+            const actions = [addStockButton(item)];
+            if (user.role !== "ADMIN") return actions;
+            const menu = node("div", undefined, "product-flyout");
+            menu.setAttribute("popover", "auto");
+            const toggle = button("⋮", () => {
+                const bounds = toggle.getBoundingClientRect();
+                menu.showPopover();
+                menu.style.left = Math.max(8, bounds.right - menu.offsetWidth) + "px";
+                menu.style.top = (bounds.bottom + menu.offsetHeight + 8 <= window.innerHeight
+                    ? bounds.bottom + 5 : Math.max(8, bounds.top - menu.offsetHeight - 5)) + "px";
+            }, "product-more");
+            toggle.setAttribute("aria-label", "More product actions");
+            menu.append(button("Edit product", async () => {
+                menu.hidePopover();
+                await openProduct(row, "Settings");
+            }), button("Delete product", async () => {
+                if (confirm("Delete " + item.name + " from the product catalog?"))
+                    await mutate("products/delete", { id: item.id });
+            }));
+            for (const stock of item.stock_locations) {
+                menu.append(button("Delete stock at " + stock.shop, async () => {
+                    if (Number(stock.quantity) !== 0)
+                        throw new Error("Stock must be zero at " + stock.shop + " before deleting its record.");
+                    if (confirm("Delete " + item.name + " stock at " + stock.shop + "?"))
+                        await mutate("inventory/delete", { shop_id: stock.shop_id, product_id: item.id });
+                }));
+            }
+            return [...actions, toggle, menu];
+        }
+    }, ["item"]);
+}
+
+// Show the number of distinct cart entries.
+function updateCartLabel() {
+    const label = document.querySelector('[data-tab="cart"]');
+    if (label) label.textContent = "Cart (" + cart.size + ")";
+}
+
+function roundCartQuantity(quantity) {
+    return Math.round(quantity * 1000) / 1000;
+}
+
+// Validate quantities before applying cart actions.
+function cartQuantityAction(row, label, available, apply) {
+    const controls = node("div", undefined, "actions");
+    const field = input("quantity", "integer");
+    const unit = row.unit ?? "pcs";
+    quantityUnit(field, unit);
+    field.required = true;
+    field.style.inlineSize = "7rem";
+    field.setAttribute("aria-label", label + " quantity for " + row.name + " (" + unit + ")");
+    field.value = Math.min(1, available());
+    const action = button(label, async () => {
+        const limit = available();
+        if (limit <= 0) throw new Error("No quantity available for this action.");
+        field.max = limit;
+        if (field.reportValidity()) await apply(field.valueAsNumber);
+    });
+    field.addEventListener("keydown", event => {
+        if (event.key === "Enter") {
+            event.preventDefault();
+            action.click();
+        }
+    });
+    controls.append(field, action);
+    return controls;
+}
+
+// List cart items and submit the selected shop order.
+function renderCart() {
+    const box = card(content, "Items");
+    const items = [...cart.values()];
+    table(box, items.map((row) => ({ id: row.id, name: row.name, shop: row.shop, quantity: row.count, unit: row.unit ?? "pcs", price: row.price })), {
+        buttons: (row) => [cartQuantityAction(row, "Remove", () => cart.get(row.id)?.count ?? 0, amount => {
+            const item = cart.get(row.id);
+            const remaining = roundCartQuantity(item.count - amount);
+            if (remaining === 0) cart.delete(row.id);
+            else cart.set(row.id, { ...item, count: remaining });
+            updateCartLabel();
+            return load("cart");
+        })]
+    }, ["id"]);
+    if (!items.length) return;
+    const subtotal = items.reduce((sum, row) => sum + row.price * row.count, 0);
+    box.append(node("p", "Estimated subtotal before discount: " + subtotal.toFixed(2) + " AFG"));
+    box.append(button("Place order", async () => {
+        if (!confirm("Place this order and reserve the selected stock?")) return;
+        const result = await mutate("sales/add", {
+            shop_id: items[0].shop_id,
+            items: items.map((row) => row.id + "," + row.count).join("\n")
+        }, false);
+        cart.clear();
+        updateCartLabel();
+        await load("sales");
+        await orderDetail("sales", result.id);
+    }, "primary"));
+}
+
+// Derive the payment display status without altering the order.
+function orderPaymentStatus(order) {
+    const { payment, ...details } = order;
+    const balance = order.balance ?? Number(order.total) - Number(order.paid);
+    const keepOrderStatus = order.status === "CANCELLED" || (order.status === "PENDING" && Number(order.paid) === 0);
+    const status = keepOrderStatus ? order.status
+        : balance <= 0 ? "Paid" : Number(order.paid) > 0 ? "Partially paid" : "Unpaid";
+    return { ...details, payment, payment_status: status };
+}
+
+// Allow a return only from an allocation with remaining returnable quantity.
+function saleReturnForm(parent, orderId, allocations) {
+    const returnableBatches = allocations.filter(batch => Number(batch.returnable_quantity) > 0);
+    if (!returnableBatches.length) return;
+
+    const batchChoices = returnableBatches.map((batch, index) => [
+        index, batch.product + " · Batch #" + batch.batch_id + " · " +
+            (batch.supplier ?? "Supplier unavailable") + " · " + batch.returnable_quantity + " " + batch.unit
+    ]);
+    const element = form(parent, "Record customer return", {
+        batch: batchChoices,
+        quantity: "integer",
+        reason: "text",
+        decision: [
+            ["", "Choose how to handle the return"],
+            ["WARRANTY", "Defective · return to original supplier"],
+            ["EXPIRED", "Warranty expired · record as loss"],
+            ["OTHER", "Other · keep on hold"]
+        ]
+    }, async data => {
+        const batch = returnableBatches[Number(data.batch)];
+        await mutate("returns/add", {
+            order_id: orderId, product_id: batch.product_id, batch_id: batch.batch_id,
+            quantity: data.quantity, reason: data.reason, decision: data.decision
+        }, false);
+        await orderDetail("sales", orderId);
+        byId("dialogStatus").textContent = "Customer return recorded.";
+    });
+    const updateQuantity = () => {
+        const batch = returnableBatches[Number(element.elements.batch.value)];
+        const field = element.elements.quantity;
+        quantityUnit(field, batch.unit);
+        field.max = batch.returnable_quantity;
+        field.closest("label").firstChild.textContent = "Quantity (" + batch.unit + ")";
+    };
+    element.elements.reason.maxLength = 400;
+    element.elements.batch.addEventListener("change", updateQuantity);
+    updateQuantity();
+    element.parentElement.classList.add("no-print");
+}
+
+// List customer returns and their supplier shipment action.
+function customerReturns(parent, entries) {
+    table(parent, entries, {
+        key: "order_id",
+        open: row => orderDetail("sales", row.order_id),
+        buttons: row => row.status !== "SUPPLIER_PENDING" ? [] : [button("Mark sent", async () => {
+            if (confirm("Confirm this item has been sent to " + row.supplier + "?")) {
+                await mutate("returns/send", { id: row.id });
+            }
+        })]
+    });
+}
+
+// Offer supplier returns only for available batches at the selected location.
+async function supplierReturns(history, pageVersion) {
+    table(card(content, "Supplier return history"), history);
+    const batches = await request("supplier-returns/options");
+    if (pageVersion !== version) return;
+    const locations = options.shops.filter(shop => batches.some(batch => String(batch.shop_id) === String(shop.id)));
+    if (!locations.length) {
+        card(content).append(node("p", "No stock with a recorded supplier is available to return."));
+        return;
+    }
+    form(content, "Return stock to supplier", {
+        shop_id: choices(locations), batch_id: [["", "Select a batch"]],
+        quantity: "integer", reason: "text"
+    }, async (data) => {
+        if (confirm("Record this shipment to the batch supplier and deduct it from stock?")) {
+            await mutate("supplier-returns/add", data);
+        }
+    }, {}, [], element => {
+        const { shop_id: location, batch_id: batch, quantity, reason } = element.elements;
+        location.closest("label").firstChild.textContent = "Source Location";
+        reason.maxLength = 400;
+        const syncQuantity = () => {
+            const selected = batches.find(row => String(row.id) === batch.value);
+            quantity.disabled = !selected;
+            quantityUnit(quantity, selected?.unit ?? "pcs");
+            quantity.max = selected?.quantity ?? "";
+            quantity.closest("label").firstChild.textContent = selected ? "Quantity (" + selected.unit + ")" : "Quantity";
+        };
+        const syncBatches = () => {
+            batch.replaceChildren(new Option("Select a batch", ""));
+            const locationBatches = batches.filter(row => String(row.shop_id) === location.value);
+            for (const entry of locationBatches) {
+                batch.append(new Option(entry.product + " · #" + entry.id + " · " + entry.supplier
+                    + " · " + entry.quantity + " " + entry.unit, entry.id));
+            }
+            quantity.value = "";
+            syncQuantity();
+        };
+        location.addEventListener("change", syncBatches);
+        batch.addEventListener("change", syncQuantity);
+        syncBatches();
+    });
+}
+
+// Display an order, its payments, receipt actions and allowed transitions.
+async function orderDetail(tab, id) {
+    const result = await request(tab + "/detail?id=" + id);
+    const order = result.order;
+    const sale = tab === "sales";
+    const body = openDetail((sale ? "Sales receipt #" : "Purchase order #") + id, sale);
+    result.order = orderPaymentStatus(order);
+    const { order: receiptOrder, products, payments, ...otherSections } = result;
+    sections(body, { order: receiptOrder, products });
+    const paymentSection = card(body, "Payments");
+    table(paymentSection, payments);
+    const canRecordPayment = Number(order.balance) > 0 && (sale
+        ? order.status !== "CANCELLED"
+        : order.status === "RECEIVED" && order.payment === "CREDIT");
+    if (canRecordPayment) {
+        form(paymentSection, sale ? "Record payment" : "Record supplier payment", { amount: "money" }, async (data) => {
+            await mutate(tab + "/pay", { id, ...data }, false);
+            await load(tab);
+            await orderDetail(tab, id);
+            byId("dialogStatus").textContent = "Payment recorded.";
+        }, {}, [], (element) => {
+            element.elements.amount.min = "0.01";
+            element.elements.amount.max = order.balance;
+        }).parentElement.classList.add("no-print");
+    }
+    sections(body, otherSections);
+    if (sale && order.status === "COMPLETED" && user.role !== "CUSTOMER") {
+        saleReturnForm(body, id, result.batch_allocations ?? []);
+    }
+    reportActions(body, (sale ? "Sales receipt " : "Purchase order ") + id, result);
+    if (order.status === "PENDING" && user.role !== "CUSTOMER") {
+        body.append(button(sale ? "Complete sale" : "Confirm received stock",
+            () => mutate(tab + (sale ? "/complete" : "/receive"), { id }), "primary"));
+        if (!sale || Number(order.paid) === 0) {
+            body.append(button("Cancel order", () => mutate(tab + "/cancel", { id })));
+        }
+    }
+}
+
+function quantityUnit(field, unit = "pcs") {
+    field.step = unit === "pcs" ? "1" : "0.001";
+    field.min = field.step;
+    field.setAttribute("aria-label", "Quantity (" + unit + ")");
+}
+
+// Convert packages to base quantities while keeping decimal and integer validation.
+function basePurchaseQuantity(quantity, unitsPerPackage, unit) {
+    if (!unitsPerPackage) return quantity;
+    const packages = Number(quantity);
+    const factor = Number(unitsPerPackage);
+    if (!Number.isInteger(packages) || packages < 1 || !Number.isFinite(factor) || factor <= 0)
+        throw new Error("Enter a whole package count and a positive amount per package.");
+    const thousandths = Math.round(factor * 1000);
+    const totalThousandths = packages * thousandths;
+    if (Math.abs(factor - thousandths / 1000) > 1e-9 || !Number.isSafeInteger(totalThousandths))
+        throw new Error("Use up to three decimals for the amount per package.");
+    const total = totalThousandths / 1000;
+    if (unit === "pcs" && !Number.isInteger(total))
+        throw new Error("Quantity in pcs must be a whole number.");
+    return String(total);
+}
+
+function todayInKabul() {
+    return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Kabul" }).format(new Date());
+}
+
+function orderLines(container, productRows, sale, lines) {
+    const area = node("div", undefined, "wide");
+    area.append(node("h3", "Order products"));
+    function addLine() {
+        const row = node("div", undefined, "order-line");
+        const product = input("product", productRows.map(item => [item.id, item.name + " · " + (item.unit ?? "pcs") + " (#" + item.id + ")"]));
+        const quantity = input("quantity", "integer");
+        product.required = true;
+        product.setAttribute("aria-label", "Product");
+        quantity.required = true;
+        quantity.min = 1;
+        quantity.value = 1;
+        const quantityLabel = node("label");
+        const quantityText = document.createTextNode("");
+        quantityLabel.append(quantityText, quantity);
+        const price = input("unit_price", "money");
+        price.required = true;
+        price.placeholder = "Unit cost (AFG)";
+        price.setAttribute("aria-label", "Unit cost (AFG)");
+        const expiry = input("expiry_date", "date");
+        expiry.min = todayInKabul();
+        expiry.setAttribute("aria-label", "Expiry date (optional)");
+        const priceLabel = node("label");
+        const priceText = document.createTextNode("");
+        priceLabel.append(priceText, price);
+        price.removeAttribute("placeholder");
+        const packageSize = input("units_per_package", "money");
+        packageSize.step = "0.001";
+        packageSize.min = "0.001";
+        const packageLabel = node("label");
+        const packageText = document.createTextNode("");
+        packageLabel.append(packageText, packageSize);
+        const updateUnits = () => {
+            const unit = productRows.find(item => String(item.id) === product.value)?.unit ?? "pcs";
+            quantityUnit(quantity, unit);
+            const caption = !sale && packageSize.value ? "Packages" : "Quantity (" + unit + ")";
+            quantityText.textContent = caption;
+            quantity.setAttribute("aria-label", caption);
+            if (!sale && packageSize.value) quantity.min = quantity.step = "1";
+            priceText.textContent = "Purchase price (AFN/" + unit + ")";
+            price.setAttribute("aria-label", priceText.textContent);
+            packageText.textContent = unit + " per package (optional)";
+            return unit;
+        };
+        product.addEventListener("change", updateUnits);
+        packageSize.addEventListener("input", updateUnits);
+        updateUnits();
+        const line = { product, quantity, price, expiry, packageSize, updateUnits };
+        lines.push(line);
+        row.append(product, quantityLabel);
+        if (!sale) row.append(packageLabel, priceLabel, expiry);
+        row.append(button("Remove", () => {
+            if (lines.length === 1) return;
+            lines.splice(lines.indexOf(line), 1);
+            row.remove();
+        }));
+        area.insertBefore(row, add);
+    }
+    const add = button("Add line", addLine);
+    area.append(add);
+    addLine();
+    container.append(area);
+}
+
+function setupOrderDueDate(element) {
+    const { payment, due_date: dueDate } = element.elements;
+    const updateDueDate = () => {
+        const credit = payment.value === "CREDIT";
+        dueDate.disabled = !credit;
+        dueDate.required = credit;
+        dueDate.min = todayInKabul();
+    };
+    payment.addEventListener("change", updateDueDate);
+    updateDueDate();
+}
+
+// Render sales and purchases, including outstanding balances and order forms.
+async function orderTab(tab, rows, pageVersion, purchaseProductId, purchaseShopId) {
+    const sale = tab === "sales";
+    if (user.role !== "CUSTOMER") {
+        const debts = rows.filter(row => Number(row.balance) > 0 && (sale
+            ? row.status === "COMPLETED"
+            : row.status === "RECEIVED" && row.payment === "CREDIT"))
+            .map(({ id, customer, supplier, items_purchased, total, paid, balance, due_date, due_status }) => ({
+                ...(sale ? { customer } : { supplier }),
+                order_id: id, items_purchased, total, paid, balance, due_date, due_status
+            }));
+        const outstanding = debts.reduce((sum, row) => sum + Math.round(Number(row.balance) * 100), 0);
+        const debtSection = card(content, sale ? "Customer debtors" : "Supplier debts");
+        const amount = (outstanding / 100).toLocaleString("en", { maximumFractionDigits: 2 });
+        debtSection.append(node("p", "Total outstanding: " + amount + " AFN"));
+        table(debtSection, debts, {
+            key: "order_id", open: row => orderDetail(tab, row.order_id),
+            cell: (key, row) => key === "due_status" && row.due_status === "Overdue"
+                ? node("span", row.due_status, "stock-badge stock-warning") : null
+        });
+    }
+    const box = card(content);
+    table(box, rows, { key: "id", open: (row) => orderDetail(tab, row.id) }, sale ? ["supplier", "received_at", "items_purchased", "due_status"] : ["customer", "discount", "items_purchased", "due_status"]);
+    if (user.role === "CUSTOMER") return;
+    const productRows = await request("products/list");
+    const customers = sale ? await request("customers/list") : [];
+    if (version !== pageVersion) return;
+    const warehouse = options.shops.find(shop => Number(shop.warehouse) === 1);
+    if (!sale && !options.shops.length) {
+        card(content).append(node("p", "Add a location in Shops before creating a purchase order."));
+        return;
+    }
+    const selected = sale ? null : productRows.find(product => String(product.id) === String(purchaseProductId));
+    const paymentFields = { payment: [["CASH", "Cash"], ["CREDIT", "Credit"]], due_date: "date" };
+    const fields = sale ? {
+        shop_id: choices(options.shops.filter((shop) => !shop.warehouse)),
+        customer_id: choices(customers), ...paymentFields
+    } : { supplier_id: choices(options.suppliers), shop_id: choices(options.shops), ...paymentFields };
+    const lines = [];
+    const orderForm = form(content, "New order", fields, async (data) => {
+        const items = lines.map(({ product, quantity, price, expiry, packageSize, updateUnits }) => {
+            const amount = sale ? quantity.value : basePurchaseQuantity(quantity.value, packageSize.value, updateUnits());
+            return [product.value, amount, ...(sale ? [] : [price.value, expiry.value])].join(",");
+        }).join("\n");
+        const result = await mutate(tab + "/add", { ...data, items });
+        await orderDetail(tab, result.id);
+    }, sale ? {} : { supplier_id: selected?.supplier_id, shop_id: purchaseShopId ?? warehouse?.id },
+    ["due_date"], (element) => {
+        setupOrderDueDate(element);
+        orderLines(element, productRows, sale, lines);
+    });
+    if (!sale && warehouse) {
+        const suggestions = new Map(productRows.map(product =>
+            [product.name + " (#" + product.id + ")", product]));
+        const newProduct = form(content, "Purchase a product", {
+            name: "text", category_id: choices(options.categories), supplier_id: choices(options.suppliers),
+            cost: "money", price: "money", alarm: "integer", quantity: "integer",
+            unit: [["", "Choose a unit"], ["pcs", "pcs"], ["kg", "kg"], ["L", "L"]], units_per_package: "money", expiry_date: "date",
+            ...paymentFields
+        }, async (data) => {
+            const existing = suggestions.get(data.name.trim());
+            const quantity = basePurchaseQuantity(data.quantity, data.units_per_package, existing?.unit ?? data.unit ?? "pcs");
+            let result;
+            if (existing) {
+                result = await mutate("purchase/add", {
+                    supplier_id: data.supplier_id,
+                    shop_id: warehouse.id,
+                    payment: data.payment,
+                    due_date: data.due_date,
+                    items: [existing.id, quantity, data.cost, data.expiry_date].join(",")
+                });
+            } else {
+                try {
+                    result = await mutate("purchase/add-product-with-unit", { ...data, quantity });
+                } catch (error) {
+                    if (error.status === 404 && error.message === "Unknown action.") {
+                        throw new Error("Restart START.bat and open the address it prints before saving a product with a unit.");
+                    }
+                    throw error;
+                }
+            }
+            await orderDetail("purchase", result.id);
+        }, {}, ["expiry_date", "units_per_package", "due_date"], setupOrderDueDate);
+        newProduct.id = "purchaseNewProduct";
+        newProduct.elements.expiry_date.min = todayInKabul();
+        newProduct.elements.quantity.min = 1;
+        const { name, category_id, price, alarm, cost, quantity, unit, units_per_package } = newProduct.elements;
+        const list = node("datalist");
+        list.id = "purchase-product-suggestions";
+        for (const [label, product] of suggestions) {
+            list.append(new Option(product.category + " · " + product.price + " AFN", label));
+        }
+        name.setAttribute("list", list.id);
+        name.autocomplete = "off";
+        units_per_package.min = units_per_package.step = "0.001";
+        const existingPrice = node("p", "", "wide");
+        newProduct.append(list, existingPrice);
+        const showProduct = () => {
+            const existing = suggestions.get(name.value.trim());
+            const baseUnit = existing ? (existing.unit ?? "pcs") : (unit.value || "pcs");
+            quantityUnit(quantity, baseUnit);
+            if (units_per_package.value) quantity.min = quantity.step = "1";
+            quantity.closest("label").firstChild.textContent = units_per_package.value ? "Packages" : "Quantity (" + baseUnit + ")";
+            cost.closest("label").firstChild.textContent = "Purchase price (AFN/" + baseUnit + ")";
+            price.closest("label").firstChild.textContent = "Sale price (AFN/" + baseUnit + ")";
+            units_per_package.closest("label").firstChild.textContent = baseUnit + " per package (optional)";
+            for (const field of [category_id, price, alarm, unit]) {
+                field.disabled = Boolean(existing);
+                field.closest("label").style.display = existing ? "none" : "";
+            }
+            existingPrice.textContent = existing
+                ? "Current sale price: " + existing.price + " AFN/" + baseUnit
+                : "";
+            existingPrice.hidden = !existing;
+        };
+        name.addEventListener("input", showProduct);
+        unit.addEventListener("change", showProduct);
+        units_per_package.addEventListener("input", showProduct);
+        showProduct();
+    }
+    if (selected) {
+        lines[0].product.value = String(selected.id);
+        lines[0].updateUnits();
+        lines[0].price.value = selected.cost;
+        orderForm.scrollIntoView({ block: "nearest" });
+        lines[0].quantity.focus();
+    }
+}
+
+// Provide daily, monthly and yearly report filters.
+function periods(parent) {
+    const row = node("div", undefined, "toolbar");
+    for (const [period, label] of [["day", "Daily"], ["month", "Monthly"], ["year", "Yearly"]]) {
+        row.append(button(label, () => {
+            filters.period = period;
+            return load(activeTab);
+        }, filters.period === period ? "primary" : ""));
+    }
+    parent.append(row);
+}
+
+// Render staff operations, shop and supplier management, warehouse and finance views.
+async function staffTab(tab, rows, pageVersion) {
+    if (tab === "shops" || tab === "suppliers") {
+        table(card(content), rows, {
+            buttons: tab === "shops" && user.role === "ADMIN" ? (row) => [
+                button("Delete", async () => {
+                    if (confirm("Delete " + row.name + " (#" + row.id + ") from active locations?"))
+                        await mutate("shops/delete", { id: row.id });
+                })
+            ] : undefined,
+            key: "name", open: async (row) => {
+                const result = await request(tab + "/detail?id=" + row.id);
+                const body = openDetail(row.name);
+                sections(body, result);
+                reportActions(body, titles[tab] + " report " + row.name, result);
+                if (tab === "shops" && user.role === "ADMIN") {
+                    form(body, "Change location name", { name: "text" },
+                        (data) => mutate("shops/rename", { ...data, id: row.id }), row);
+                }
+                if (tab === "shops" && !options.shops.some((shop) => shop.warehouse)) {
+                    body.append(button("Set as warehouse", async () => {
+                        if (confirm("Use " + row.name + " as the central warehouse?"))
+                            await mutate("shops/warehouse", { id: row.id });
+                    }));
+                }
+            }
+        });
+        if (user.role === "ADMIN") {
+            const warehouseExists = tab === "shops" && options.shops.some(shop => Number(shop.warehouse) === 1);
+            const locationTypes = warehouseExists ? [["0", "Retail shop"]] : [["0", "Retail shop"], ["1", "Warehouse"]];
+            const fields = tab === "shops" ? { name: "text", address: "text", warehouse: locationTypes } :
+                { name: "text", phone: "tel", email: "email", address: "text" };
+            form(content, "Add " + (tab === "shops" ? "shop" : "supplier"), fields,
+                (data) => mutate(tab + "/add", data), {}, ["phone", "email", "address"]);
+        }
+        return;
+    }
+    if (tab === "discounts") {
+        table(card(content), rows, {
+            key: "name", open: (row) => form(openDetail(row.name), "Customer discount", {
+                discount: "money", discount_start: "date", discount_end: "date",
+                discount_active: [["1", "Active"], ["0", "Inactive"]]
+            }, (data) => mutate("discounts/edit", { ...data, id: row.id }), row, [], (element) => {
+                const { discount_start: start, discount_end: end } = element.elements;
+                const updateDateLimits = () => {
+                    const today = todayInKabul();
+                    start.min = today;
+                    end.min = start.value > today ? start.value : today;
+                };
+                start.addEventListener("input", updateDateLimits);
+                updateDateLimits();
+            })
+        });
+        return;
+    }
+    if (tab === "profit") {
+        profitDashboard(rows);
+        return;
+    }
+    if (tab === "operations") {
+        periods(content);
+        for (const [title, entries] of Object.entries(rows)) {
+            const section = card(content, heading(title));
+            if (title === "activity") activityTable(section, entries);
+            else table(section, entries);
+        }
+    } else if (tab === "inventory") {
+        async function openWarehouseProduct(row) {
+            const query = new URLSearchParams({ product_id: row.product_id, shop_id: row.shop_id });
+            const batches = await request("batches/list?" + query);
+            const body = openDetail(row.product + " · " + row.shop);
+            body.append(node("p", "Quantity: " + row.quantity));
+            table(card(body, "Warehouse batches"), batches.filter(batch => Number(batch.quantity) > 0)
+                .map(({ batch_id, supplier, quantity, unit, expiry_date }) => ({
+                    batch_id, supplier, quantity, unit, expiry_date
+                })));
+            const edit = form(body, "Stock details", {
+                location: "text",
+                alarm: "integer", updated_at: "datetime-local"
+            }, data => {
+                if (!data.updated_at) delete data.updated_at;
+                return mutate("inventory/edit", {
+                    ...data, shop_id: row.shop_id, product_id: row.product_id
+                });
+            }, { ...row, updated_at: row.updated_at?.replace(" ", "T") },
+            ["location", "updated_at"]);
+            edit.elements.updated_at.step = 1;
+        }
+
+        table(card(content), rows.filter(row => row.stock_status !== "Not stocked"), { key: "product", open: openWarehouseProduct, buttons: (row) => {
+            const actions = [button("Edit",
+                () => openWarehouseProduct(row))];
+            if (user.role === "ADMIN" && row.stock_status !== "Not stocked") {
+                actions.push(button("Delete stock record", async () => {
+                    if (Number(row.quantity) !== 0) throw new Error("Stock quantity must be zero before deleting the warehouse record.");
+                    if (confirm("Delete the warehouse stock record for " + row.product + "?")) {
+                        try {
+                            await mutate("inventory/delete", { shop_id: row.shop_id, product_id: row.product_id });
+                        } catch (error) {
+                            if (error.status === 404 && error.message === "Unknown action.") {
+                                throw new Error("This Java server does not support warehouse deletion. Restart START.bat from the updated Inventory folder and open its printed address.");
+                            }
+                            throw error;
+                        }
+                    }
+                }, "stock-delete-button"));
+            }
+            const group = node("div", undefined, "warehouse-row-actions");
+            actions.unshift(button("Add Stock", () => load("purchase", row.product_id), "add-stock-button"));
+            group.append(...actions);
+            return [group];
+        } }, ["shop_id", "shop"]);
+    } else {
+        table(card(content), rows);
+    }
+    const productRows = await request("products/list");
+    if (version !== pageVersion) return;
+    const base = { shop_id: choices(options.shops), product_id: choices(productRows), quantity: "integer" };
+    const warehouses = choices(options.shops.filter((shop) => Number(shop.warehouse) === 1));
+    const retailShops = options.shops.filter((shop) => Number(shop.warehouse) === 0
+        && !warehouses.some(([id]) => String(id) === String(shop.id)))
+        .map((shop) => [shop.id, shop.name + " (#" + shop.id + ")"]);
+    if (tab === "inventory" && warehouses.length === 0) {
+        card(content).append(node("p", "Set up a warehouse in Shops before receiving or transferring stock."));
+        return;
+    }
+    if (tab === "inventory") {
+        card(content).append(button("Purchase a new product", async () => {
+            await load("purchase");
+            byId("purchaseNewProduct")?.elements.name.focus();
+        }, "primary"));
+        if (user.role === "ADMIN") form(content, "Add category", {
+            name: "text", parent_id: [["", "Top-level category"], ...choices(options.categories)]
+        }, (data) => mutate("products/category", data), {}, ["parent_id"]);
+        if (user.role === "ADMIN" && options.categories.length) {
+            const deleteCategory = form(content, "Delete category", {
+                category_id: [["", "Select a category"], ...options.categories.map(category =>
+                    [category.id, category.name + " (#" + category.id + ")"])]
+            }, async data => {
+                const category = options.categories.find(item => String(item.id) === data.category_id);
+                if (!category || !confirm("Delete category " + category.name + "?")) return;
+                await mutate("products/delete-category", data, false);
+                if (String(filters.category) === data.category_id) filters.category = "";
+                await load("inventory");
+                byId("status").textContent = "Category deleted.";
+            });
+            deleteCategory.querySelector('button[type="submit"]').textContent = "Delete";
+        }
+    }
+    if (tab === "damage") {
+        const stocks = await request("inventory/list");
+        if (version !== pageVersion) return;
+        const element = form(content, "Record damaged products", { ...base, reason: "text" },
+            (data) => mutate("damage/add", data));
+        const hint = node("p", "", "wide");
+        element.prepend(hint);
+        function stockHint() {
+            const stock = stocks.find((row) =>
+                row.product_id == element.elements.product_id.value && row.shop_id == element.elements.shop_id.value);
+            const product = productRows.find((row) => row.id == element.elements.product_id.value);
+            quantityUnit(element.elements.quantity, product?.unit);
+            hint.textContent = "Available: " + (stock?.quantity ?? 0) + " " + (product?.unit ?? "pcs") +
+                (product ? " · Cost: " + product.cost + " AFG" : "");
+        }
+        element.addEventListener("change", stockHint);
+        stockHint();
+    }
+    if (tab === "operations" && warehouses.length && retailShops.length) {
+        const warehouseStock = await request("inventory/list?warehouse=1");
+        if (version !== pageVersion) return;
+        const availableProducts = warehouseStock.filter(stock => Number(stock.quantity) > 0)
+            .map(stock => [stock.product_id, stock.product + " (" + stock.quantity + " available)"]);
+        if (!availableProducts.length) return;
+        const transfer = form(content, "Send Stock from Warehouse", {
+            ...base, product_id: availableProducts, shop_id: warehouses, target_shop: retailShops
+        },
+            async (data) => {
+                if (data.shop_id === data.target_shop) throw new Error("Choose a different retail shop.");
+                await mutate("operations/transfer", data);
+                await load("transfers");
+            });
+        const updateUnit = () => {
+            const product = productRows.find(row => String(row.id) === transfer.elements.product_id.value);
+            quantityUnit(transfer.elements.quantity, product?.unit);
+        };
+        transfer.elements.product_id.addEventListener("change", updateUnit);
+        updateUnit();
+    }
+}
+
+// Render profit and loss totals and report controls from server data.
+function profitDashboard(report) {
+    const { summary, transactions, date } = report;
+    const netAmount = Number(summary.net_profit) - Number(summary.net_loss);
+    const netLabel = netAmount < 0 ? "Net Loss" : "Net Profit";
+    const money = value => Number(value).toLocaleString("en", { maximumFractionDigits: 2 }) + " AFN";
+    const intro = node("div", undefined, "overview-intro profit-intro");
+    intro.append(node("p", "Dashboard › Finance › Profit & Loss"));
+    const {date: reportDate, sales_count, purchase_count, expense_count, damaged_count, ...exportAmounts} = summary;
+    reportActions(intro, "Profit & Loss report", [exportAmounts], filters.period + " · " + reportDate);
+    content.append(intro);
+    inventoryMetrics(content, [
+        ["Revenue", money(summary.revenue)], ["Cost of Sold Items", money(summary.cost_of_sold_items)],
+        ["Gross Profit", money(summary.gross_profit)], ["Operating Expenses", money(summary.operating_expenses)],
+        [netLabel, money(netAmount)]
+    ]);
+    content.lastElementChild.classList.add("profit-metrics");
+
+    const controls = node("div", undefined, "profit-controls");
+    periods(controls);
+    const selectDate = input("profitDate", "date");
+    selectDate.value = date;
+    selectDate.setAttribute("aria-label", "Report date");
+    selectDate.addEventListener("change", () => {
+        filters.profitDate = selectDate.value;
+        load("profit");
+    });
+    controls.append(selectDate);
+    content.append(controls);
+
+    const grid = node("div", undefined, "profit-layout");
+    const periodName = { day: "Daily", month: "Monthly", year: "Yearly" }[filters.period];
+    const totals = [
+        ["Revenue", summary.revenue], ["Cost of Sold Items (COGS)", summary.cost_of_sold_items],
+        ["Gross Profit", summary.gross_profit], ["Operating Expenses", summary.operating_expenses],
+        ["Damage / Loss", summary.damage],
+        ["Expenses after Gross Profit", Number(summary.operating_expenses) + Number(summary.damage)],
+        [netLabel, netAmount]
+    ];
+    const summaryCard = card(grid, "Profit & Loss Summary (" + periodName + ")");
+    summaryCard.classList.add("profit-summary");
+    table(summaryCard, totals.map(([description, amount]) => ({ description, amount_afn: money(amount) })));
+
+    const terms = card(grid, "Key Terms");
+    terms.classList.add("profit-terms");
+    for (const [label, definition] of [
+        ["Revenue", "Income from completed sales."],
+        ["Cost of Sold Items", "Purchase cost of the items sold."],
+        ["Gross Profit", "Revenue minus cost of sold items."],
+        ["Operating Expenses", "Costs of running the business."],
+        ["Net Profit / Loss", "Gross profit minus operating expenses and damage."]
+    ]) {
+        const term = node("div", undefined, "profit-term");
+        const explanation = node("div");
+        explanation.append(node("strong", label), node("p", definition));
+        term.append(explanation);
+        terms.append(term);
+    }
+    content.append(grid);
+
+    const activity = card(content, "Today's Transactions Summary");
+    inventoryMetrics(activity, [
+        ["Sales Orders", transactions.sales_count], ["Purchase Orders", transactions.purchase_count],
+        ["Expenses", transactions.expense_count], ["Damaged Items", transactions.damaged_count]
+    ]);
+}
+
+function unalertedStockLocations(locations, alerts) {
+    const key = entry => entry.product_id + "/" + entry.shop_id;
+    const alerted = new Set(alerts.map(key));
+    return locations.filter(location => Number(location.quantity) > 0 && !alerted.has(key(location)));
+}
+
+function notSellableLocations(locations, alerts) {
+    return unalertedStockLocations(locations, alerts)
+        .filter(location => Number(location.sellable_quantity) === 0);
+}
+
+// Load today's overview and ignore outdated responses after navigation.
+async function overview(current) {
+    const [profit, operations, notices] = await Promise.all([
+        request("profit/list?period=day"),
+        request("operations/list?period=day&overview=1"),
+        request("notifications/list?overview=1")
+    ]);
+    if (current !== version) return;
+    const intro = node("div", undefined, "overview-intro");
+    intro.append(node("p", "Welcome back, " + user.name));
+    reportActions(intro, "Dashboard report", { profit_and_loss: profit, sales: operations.sales.map(orderPaymentStatus), low_stock: notices.low_stock }, "Today");
+    content.append(intro);
+    inventoryMetrics(content, [
+        ["Revenue Today", display("revenue", profit[0].revenue)],
+        ["Sales Today", operations.sales.length],
+        ["Net Profit Today", (profit[0].net_profit - profit[0].net_loss).toFixed(2) + " AFN"],
+        ["Low-Stock Alerts", notices.low_stock.length]
+    ]);
+    const shortcuts = card(content, "Quick Actions");
+    const buttons = node("div", undefined, "actions overview-shortcuts");
+    for (const tab of ["products", "sales", "purchase", "profit"]) buttons.append(button(titles[tab], () => load(tab)));
+    shortcuts.append(buttons);
+
+    const lowStock = card(content, "Low Stock Products");
+    lowStock.classList.add("overview-alerts");
+    table(lowStock, notices.low_stock.slice(0, 4), {}, ["product_id", "shop_id"]);
+    lowStock.append(button("View all stock alerts →", () => load("notifications"), "link"));
+
+    const transactions = [
+        ...operations.sales.map(row => ({ type: "Sale", reference: row.id, details: row.shop, amount: row.total, time: row.created_at })),
+        ...operations.received_purchases.map(row => ({ type: "Purchase", reference: row.id, details: row.product + " · " + row.supplier,
+            amount: Number(row.quantity) * Number(row.unit_price), time: row.received_at })),
+        ...operations.payments.map(row => ({ type: "Payment", reference: row.order_id, details: "Sales order", amount: row.amount, time: row.created_at })),
+        ...operations.stock_movements.map(row => ({ type: heading(row.kind.toLowerCase()), reference: null, details: row.product,
+            amount: Number(row.loss) || null, time: row.created_at }))
+    ].sort((first, second) => String(second.time).localeCompare(String(first.time)));
+    table(card(content, "Today's Transactions"), transactions.slice(0, 8), {
+        cell: (key, row) => key === "reference" && row.type === "Sale"
+            ? button(String(row.reference), () => orderDetail("sales", row.reference), "link") : null
+    });
+}
+
+// Load the requested tab and ignore outdated asynchronous responses.
+async function load(tab, purchaseProductId = null, purchaseShopId = null) {
+    const current = ++version;
+    activeTab = tab;
+    document.body.dataset.view = tab;
+    content.replaceChildren();
+    byId("status").textContent = "Loading…";
+    byId("title").textContent = tab === "cart" ? "Cart" :
+        tab === "customers" && user.role === "CUSTOMER" ? "My account" : titles[tab];
+
+    for (const item of byId("tabs").querySelectorAll("[data-tab]")) {
+        const selected = item.dataset.tab === tab;
+        item.toggleAttribute("aria-current", selected);
+        const group = item.closest("details");
+        if (selected && group) group.open = true;
+    }
+    try {
+        if (tab === "overview") {
+            await overview(current);
+        } else if (tab === "cart") {
+            renderCart();
+        } else {
+            const query = new URLSearchParams({ q: filters.q, period: filters.period });
+            if (tab === "profit") {
+                query.set("dashboard", "1");
+                if (filters.profitDate) query.set("date", filters.profitDate);
+            }
+            if (tab === "inventory") query.set("warehouse", "1");
+            if (tab === "products" && filters.category) query.set("category_id", filters.category);
+            if (tab === "products" && user.role === "CUSTOMER" && filters.shop) query.set("shop_id", filters.shop);
+            const isStaff = user.role !== "CUSTOMER";
+            const staffProductView = tab === "products" && isStaff;
+            const [records, settings, stocks, notices] = await Promise.all([
+                request(tab + "/list?" + query),
+                isStaff || tab === "products" ? request("products/options") : null,
+                staffProductView ? request("products/batch-stock") : null,
+                staffProductView && filters.stockStatus === "Not sellable"
+                    ? request("notifications/list?overview=1") : null
+            ]);
+            if (current !== version) return;
+            const rows = ["sales", "purchase"].includes(tab) ? records.map(orderPaymentStatus) : records;
+            options = settings;
+            if (["inventory", "shops", "operations"].includes(tab)
+                && options?.shops.some((shop) => !Object.hasOwn(shop, "warehouse"))) {
+                throw new Error("This server is running an older backend. Close the old START.bat window, start the updated project, and open the address printed in that window.");
+            }
+            if (tab === "products") {
+                if (notices) {
+                    const byId = new Map(rows.map(row => [String(row.id), row]));
+                    const locations = notSellableLocations(stocks, notices.low_stock)
+                        .filter(location => !filters.shop || String(location.shop_id) === String(filters.shop));
+                    products(locations.flatMap(location => {
+                        const product = byId.get(String(location.product_id));
+                        return product ? productStockRows([product], stocks, location.shop_id, true) : [];
+                    }), productStockRows(rows, stocks, filters.shop));
+                } else {
+                    products(stocks ? productStockRows(rows, stocks, filters.shop) : rows);
+                }
+            }
+            else if (["customers", "employees", "admins"].includes(tab)) await accounts(tab, rows);
+            else if (tab === "notifications") sections(content, rows);
+            else if (tab === "batches") table(card(content), rows);
+            else if (tab === "returns") customerReturns(card(content), rows);
+            else if (tab === "supplier-returns") await supplierReturns(rows, current);
+            else if (tab === "transfers") {
+                table(card(content), rows, {
+                    buttons: row => row.status !== "PENDING" ? [] : [
+                        button("Complete transfer", () => mutate("transfers/complete", { id: row.id })),
+                        button("Cancel", () => mutate("transfers/cancel", { id: row.id }))
+                    ]
+                });
+                const products = await request("products/list");
+                if (current !== version) return;
+                const lines = [];
+                form(content, "New transfer", {
+                    shop_id: choices(options.shops), target_shop: choices(options.shops),
+                    stock_alarm: "integer"
+                }, data => mutate("transfers/add", {
+                    ...data, items: lines.map(({ product, quantity }) => product.value + "," + quantity.value).join("\n")
+                }), {}, ["stock_alarm"], element => orderLines(element, products, true, lines));
+            }
+            else if (tab === "payroll") {
+                table(card(content, "Salary payments"), rows);
+                const staff = await request("payroll/options");
+                if (current !== version) return;
+                if (!staff.length || !options.shops.length) {
+                    card(content).append(node("p", "Set a monthly salary in Employee List or Administrators and make sure an active location exists."));
+                } else {
+                    const today = todayInKabul();
+                    form(content, "Record salary payment", {
+                        account_id: [["", "Select staff member"], ...staff.map(person =>
+                            [person.id, person.name + " (" + heading(person.role.toLowerCase()) + " · " + person.username + ") — "
+                                + Number(person.monthly_salary).toLocaleString("en") + " AFN"])],
+                        shop_id: choices(options.shops), salary_month: "month", paid_on: "date"
+                    }, data => mutate("payroll/add", data), { salary_month: today.slice(0, 7), paid_on: today }, [], element => {
+                        element.elements.paid_on.max = today;
+                    });
+                }
+            }
+            else if (tab === "expenses") {
+                table(card(content), rows);
+                form(content, "Record expense", {
+                    shop_id: choices(options.shops), description: "text", amount: "money", expense_date: "date"
+                }, data => mutate("expenses/add", data));
+            }
+            else if (["sales", "purchase"].includes(tab)) await orderTab(tab, rows, current, purchaseProductId, purchaseShopId);
+            else await staffTab(tab, rows, current);
+            if (current === version && ["operations", "inventory", "damage", "sales", "purchase", "shops", "suppliers", "notifications"].includes(tab)) {
+                const period = ["profit", "operations"].includes(tab)
+                    ? { day: "Today", month: "This month", year: "This year" }[filters.period] : "";
+                const reportRows = tab === "inventory"
+                    ? rows.filter(row => row.stock_status !== "Not stocked").map(({ shop_id, shop, ...row }) => row)
+                    : rows;
+                reportActions(content, titles[tab] + " report", reportRows, period);
+            }
+        }
+        if (current === version) byId("status").textContent = "";
+    } catch (error) {
+        if (current === version) showError(error);
+    }
+}
+
+// Load the authenticated role, build navigation and start dashboard refresh checks.
+async function initialize() {
+    user = await request("auth/list");
+    const identity = node("div", undefined, "identity-text");
+    identity.append(node("strong", user.name), node("small", heading(user.role.toLowerCase())));
+    byId("identity").replaceChildren(identity);
+    const tabs = user.role === "CUSTOMER" ? ["products", "cart", "sales", "customers"] :
+        ["products", "inventory", "batches", "sales", "returns", "supplier-returns", "purchase", "transfers", "suppliers", "customers", "damage", "operations"];
+    if (user.role === "ADMIN") {
+        tabs.unshift("overview");
+        tabs.push(...administration);
+    }
+    const navigation = byId("tabs");
+    const addTab = (parent, tab) => {
+        const label = user.role === "CUSTOMER" ?
+            { cart: "Cart (0)", sales: "My orders", customers: "My account" }[tab] : null;
+        const item = button(label || titles[tab], () => {
+            filters.q = "";
+            return load(tab);
+        });
+        item.dataset.tab = tab;
+
+        parent.append(item);
+    };
+    if (user.role === "CUSTOMER") {
+        for (const tab of tabs) addTab(navigation, tab);
+    } else {
+        if (tabs.includes("overview")) addTab(navigation, "overview");
+        const groups = [
+            ["Inventory", ["products", "inventory", "batches", "transfers", "damage"]],
+            ["Sales & Purchases", ["sales", "purchase", "returns", "supplier-returns", "operations"]],
+            ["Management", ["shops", "suppliers", "customers", "employees", "admins"]],
+            ["Finance", ["discounts", "profit", "expenses", "payroll"]]
+        ];
+        for (const [label, entries] of groups) {
+            const visibleTabs = entries.filter(tab => tabs.includes(tab));
+            if (!visibleTabs.length) continue;
+            const group = node("details", undefined, "sidebar-group");
+            const links = node("div", undefined, "sidebar-group-links");
+            group.append(node("summary", label), links);
+            for (const tab of visibleTabs) addTab(links, tab);
+            navigation.append(group);
+        }
+    }
+    await load(tabs[0]);
+    async function updateNotifications() {
+        const notices = await request("notifications/list");
+        const count = Object.values(notices).reduce((sum, list) => sum + list.length, 0);
+        const notification = byId("notifications");
+        notification.textContent = count ? "Notifications (" + count + ")" : "Notifications";
+    }
+    await updateNotifications();
+    setInterval(() => updateNotifications().catch(() => {}), 30000);
+
+    // Refresh only if server data changed and the user is not editing a form or dialog.
+    let displayedRevision = (await request("revision/list").catch(() => ({}))).revision;
+    let editedVersion = -1;
+    let syncing = false;
+    content.addEventListener("input", () => { editedVersion = version; });
+    setInterval(async () => {
+        if (syncing || detail.open || editedVersion === version) return;
+        syncing = true;
+        const tabVersion = version;
+        try {
+            const { revision } = await request("revision/list");
+            if (tabVersion !== version || detail.open || editedVersion === version) return;
+            if (displayedRevision != null && revision !== displayedRevision) {
+                await load(activeTab);
+                await updateNotifications();
+            }
+            displayedRevision = revision;
+        } catch {
+            // Retry on the next interval if the server is temporarily unavailable.
+        } finally {
+            syncing = false;
+        }
+    }, 2000);
+}
+
+byId("notifications").onclick = () => load("notifications");
+byId("close").onclick = () => detail.close();
+byId("print").onclick = () => window.print();
+byId("logout").onclick = async () => {
+    try {
+        await request("auth/logout", {});
+        location.href = "/";
+    } catch (error) {
+        showError(error);
+    }
+};
+initialize().catch(showError);

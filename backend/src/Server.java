@@ -260,5 +260,36 @@ public class Server {
         }
     }
 
+        // Use a different cookie name for each server port.
+    static String sessionCookieName(HttpExchange exchange) {
+        return "ims_" + exchange.getLocalAddress().getPort();
+    }
+
+    // Read the session token from the browser cookie.
+    static String token(HttpExchange exchange) {
+        String prefix = sessionCookieName(exchange) + "=";
+        String cookies = exchange.getRequestHeaders().getFirst("Cookie");
+
+        if (cookies != null) for (String cookie : cookies.split(";")) {
+            String value = cookie.strip();
+            if (value.startsWith(prefix)) return value.substring(prefix.length());
+        }
+
+        return "";
+    }
+
+    // Check session expiry and whether the account is active.
+    static User requireUser(Connection db,HttpExchange exchange) throws SQLException {
+        User user = sessions.get(token(exchange));
+
+        if (user == null || user.expires().isBefore(Instant.now()) ||
+                rows(db,"select id from IMS_ACCOUNT where id=? and active=1",user.id()).isEmpty()) {
+            sessions.remove(token(exchange));
+            throw new Problem(401,"Please sign in.");
+        }
+
+        return user;
+    }
+
 
 }

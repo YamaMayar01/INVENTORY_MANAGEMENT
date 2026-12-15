@@ -1,4 +1,4 @@
-﻿package com.inventory;
+package com.inventory;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -22,6 +22,7 @@ class Transfers {
             if (changed != 1) throw new Problem(409,"Only pending transfers can be cancelled.");
             return ok();
         }
+        if (action.equals("complete")) return complete(db,user,transfer);
         return unknown();
     }
 
@@ -54,5 +55,37 @@ class Transfers {
             update(db,"INSERT INTO IMS_TRANSFER_DETAIL(transfer_id,product_id,quantity,stock_alarm) VALUES(?,?,?,?)",transfer,product,count,alarm);
         }
         return Map.of("id",transfer);
+    }
+
+    static Object complete(Connection db,User user,long transfer) throws SQLException {
+        var header = one(db,"SELECT status,from_shop_id,to_shop_id FROM IMS_TRANSFER WHERE id=? FOR UPDATE",transfer);
+        if (!"PENDING".equals(header.get("status"))) throw new Problem(409,"Only pending transfers can be completed.");
+        long from = number(header,"from_shop_id").longValueExact();
+        long to = number(header,"to_shop_id").longValueExact();
+        var lines = rows(db,"SELECT product_id,quantity,stock_alarm FROM IMS_TRANSFER_DETAIL WHERE transfer_id=? ORDER BY product_id",transfer);
+        for (var line : lines) Inventory.lock(db,number(line,"product_id").longValueExact());
+        Inventory.lockActiveShop(db,Math.min(from,to));
+        Inventory.lockActiveShop(db,Math.max(from,to));
+        for (var line : lines) {
+            long product = number(line,"product_id").longValueExact();
+            var count = number(line,"quantity");
+            var batches = Batches.take(db,from,product,count,false);
+            Batches.synchronize(db,to,product);
+            Inventory.add(db,to,product,count);
+            for (var batch : batches) {
+                update(db,"""
+                    INSERT INTO IMS_PRODUCT_BATCH(shop_id,product_id,supplier_id,purchase_order_id,received_at,
+                                expiry_date,unit_cost,received_quantity,quantity)
+                    SELECT ?,product_id,supplier_id,purchase_order_id,received_at,expiry_date,unit_cost,?,?
+                    FROM IMS_PRODUCT_BATCH WHERE id=?
+                    """,to,batch.quantity(),batch.quantity(),batch.id());
+            }
+            if (line.get("stock_alarm") != null)
+                update(db,"UPDATE IMS_STOCK SET stock_alarm=? WHERE shop_id=? AND product_id=?",line.get("stock_alarm"),to,product);
+            update(db,"INSERT INTO IMS_MOVEMENT(kind,product_id,shop_id,target_shop,quantity,actor_id,reason) VALUES('TRANSFER',?,?,?,?,?,?)",
+                    product,from,to,count,user.id(),"Transfer #" + transfer);
+        }
+        update(db,"UPDATE IMS_TRANSFER SET status='COMPLETED',completed_at=SYSDATE WHERE id=?",transfer);
+        return ok();
     }
 }

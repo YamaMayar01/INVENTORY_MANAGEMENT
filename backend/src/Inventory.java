@@ -1,6 +1,7 @@
 
 package com.inventory;
 
+import java.math.BigDecimal;
 import java.sql.*;
 import java.util.*;
 import java.time.LocalDateTime;
@@ -39,22 +40,30 @@ class Inventory {
     }
 
 
+    // Confirm a stock reduction and use the existing damaged-products transaction.
     private static Object correctStock(Connection db, User user, Map<String, String> data) throws SQLException {
-        if (!"1".equals(data.get("confirmed"))) throw new Problem(400, "Confirm the stock correction.");
+        if (!"1".equals(data.get("confirmed"))) {
+            throw new Problem(400, "Confirm the stock correction.");
+        }
         long product = id(data, "product_id");
         long shop = id(data, "shop_id");
         lock(db, product);
         lockActiveShop(db, shop);
-        var current = number(one(db, """
+        BigDecimal current = number(one(db, """
             SELECT quantity FROM IMS_STOCK WHERE shop_id=? AND product_id=? FOR UPDATE
             """, shop, product), "quantity");
-        var expected = new java.math.BigDecimal(field(data, "expected_stock"));
-        if (current.compareTo(expected) != 0)
+        BigDecimal expected = new BigDecimal(field(data, "expected_stock"));
+        if (current.compareTo(expected) != 0) {
             throw new Problem(409, "Stock changed. Reopen Stock Management before confirming.");
+        }
+
         String reason = field(data, "reason").strip();
-        if (reason.isEmpty() || reason.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 450)
+        if (reason.isEmpty() || reason.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 450) {
             throw new Problem(400, "Enter a short reason for the stock correction.");
-        if (!"reduce".equals(data.get("mode"))) throw new Problem(400, "Choose a correction type.");
+        }
+        if (!"reduce".equals(data.get("mode"))) {
+            throw new Problem(400, "Choose a correction type.");
+        }
         return DamagedProducts.add(db, user, Map.of("product_id", Long.toString(product),
             "shop_id", Long.toString(shop), "quantity", field(data, "quantity"),
             "reason", "Stock reduction: " + reason));
@@ -256,28 +265,19 @@ class Inventory {
     }
 
 
-    // Lock product
-    static void lock(Connection db, long product)
-                     throws SQLException {
-
-        String sql = "SELECT id, cost, price "
-                   + "FROM IMS_PRODUCT "
-                   + "WHERE id = ? AND active = 1 "
-                   + "FOR UPDATE";
-
-        one(db, sql, product);
+    // Lock an active product for the current transaction.
+    static void lock(Connection db, long product) throws SQLException {
+        one(db, "SELECT id, cost, price "
+                + "FROM IMS_PRODUCT "
+                + "WHERE id = ? AND active = 1 "
+                + "FOR UPDATE", product);
     }
 
-
-    // Lock active shop
-    static void lockActiveShop(Connection db, long shop)
-                               throws SQLException {
-
-        String sql = "SELECT id FROM IMS_SHOP "
-                   + "WHERE id = ? AND active = 1 "
-                   + "FOR UPDATE";
-
-        one(db, sql, shop);
+    // Lock an active shop for the current transaction.
+    static void lockActiveShop(Connection db, long shop) throws SQLException {
+        one(db, "SELECT id FROM IMS_SHOP "
+                + "WHERE id = ? AND active = 1 "
+                + "FOR UPDATE", shop);
     }
 
 

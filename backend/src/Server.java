@@ -212,5 +212,42 @@ public class Server {
 
         send(exchange,status,"application/json",json(Map.of("error",status==409 ? "Data conflicts with an existing record or a field limit." : "Oracle request failed. Check the server terminal.")));
     }
+        // Send frontend files and prevent access outside the frontend folder.
+    static void serve(HttpExchange exchange, String path) throws IOException {
+        Path file = frontend.resolve(path.equals("/") ? "index.html" : path.substring(1)).normalize();
+
+        if (!file.startsWith(frontend) || !Files.isRegularFile(file) || !file.toRealPath().startsWith(frontend.toRealPath()))
+            throw new Problem(404,"File not found.");
+
+        String name = file.getFileName().toString();
+
+        if (name.endsWith(".png")) {
+            exchange.getResponseHeaders().set("Content-Type", "image/png");
+            exchange.sendResponseHeaders(200, Files.size(file));
+
+            try (var output = exchange.getResponseBody()) {
+                Files.copy(file, output);
+            }
+
+            return;
+        }
+
+        String type = name.endsWith(".css") ? "text/css" : name.endsWith(".js") ? "application/javascript" : "text/html";
+
+        send(exchange,200,type,Files.readString(file));
+    }
+
+    // Send an HTTP response with UTF-8 text.
+    static void send(HttpExchange exchange,int status,String type,String body) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+
+        exchange.getResponseHeaders().set("Content-Type",type+"; charset=UTF-8");
+        exchange.getResponseHeaders().set("Cache-Control","no-store");
+        exchange.getResponseHeaders().set("X-Content-Type-Options","nosniff");
+
+        exchange.sendResponseHeaders(status,bytes.length);
+        exchange.getResponseBody().write(bytes);
+    }
+    
 
 }

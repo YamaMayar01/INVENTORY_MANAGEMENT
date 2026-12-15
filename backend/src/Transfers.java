@@ -16,6 +16,12 @@ class Transfers {
             JOIN IMS_PRODUCT p ON p.id=l.product_id ORDER BY t.id DESC,p.name
             """);
         if (action.equals("add")) return add(db,user,data);
+        long transfer = id(data,"id");
+        if (action.equals("cancel")) {
+            int changed = update(db,"UPDATE IMS_TRANSFER SET status='CANCELLED' WHERE id=? AND status='PENDING'",transfer);
+            if (changed != 1) throw new Problem(409,"Only pending transfers can be cancelled.");
+            return ok();
+        }
         return unknown();
     }
 

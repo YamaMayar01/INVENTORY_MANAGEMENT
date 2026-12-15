@@ -142,10 +142,8 @@ class Inventory {
             """);
     }
 
-    // Delete stock record
-    static Object delete(Connection db,
-                         Map<String, String> data)
-                         throws SQLException {
+    // Delete a stock record only when its quantity is zero.
+    static Object delete(Connection db, Map<String, String> data) throws SQLException {
 
         long product = id(data, "product_id");
         long shop = id(data, "shop_id");
@@ -158,27 +156,20 @@ class Inventory {
                    + "AND product_id = ? "
                    + "AND quantity = 0";
 
-        int deleted = update(db, sql, shop, product);
-
-        if (deleted == 0) {
-
+        if (update(db, sql, shop, product) == 0) {
             String check = "SELECT product_id "
                          + "FROM IMS_STOCK "
                          + "WHERE shop_id = ? "
                          + "AND product_id = ?";
 
+            // Distinguish a missing stock record from a nonzero quantity.
             if (rows(db, check, shop, product).isEmpty()) {
-
-                throw new Problem(404,
-                    "Stock record not found.");
+                throw new Problem(404, "Stock record not found.");
             }
-
-            throw new Problem(409,
-                "Stock quantity must be zero.");
+            throw new Problem(409, "Stock quantity must be zero.");
         }
 
-        return Map.of("message",
-            "Stock record deleted from this location.");
+        return Map.of("message", "Stock record deleted from this location.");
     }
 
 

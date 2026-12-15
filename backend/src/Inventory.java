@@ -281,18 +281,20 @@ class Inventory {
     }
 
 
-    // Add stock
-    static java.math.BigDecimal productQuantity(Connection db, long product, String value) throws SQLException {
+    // Validate quantity using the active product's base unit.
+    static BigDecimal productQuantity(Connection db, long product, String value) throws SQLException {
         var item = one(db, "SELECT unit FROM IMS_PRODUCT WHERE id=? AND active=1", product);
         return productQuantity((String) item.get("unit"), value);
     }
 
-    static java.math.BigDecimal productQuantity(String unit, String value) {
-        var amount = new java.math.BigDecimal(value).stripTrailingZeros();
-        int decimals = unit.equals("pcs") ? 0 : 3;
+    // Pieces must be whole numbers; other units allow up to three decimals.
+    static BigDecimal productQuantity(String unit, String value) {
+        BigDecimal amount = new BigDecimal(value).stripTrailingZeros();
+        boolean wholeUnits = unit.equals("pcs");
+        int decimals = wholeUnits ? 0 : 3;
         if (amount.signum() <= 0 || amount.scale() > decimals
                 || amount.precision() - amount.scale() > 9) {
-            throw new Problem(400, unit.equals("pcs")
+            throw new Problem(400, wholeUnits
                 ? "Quantity in pcs must be a positive whole number."
                 : "Quantity in " + unit + " must be positive with up to three decimal places.");
         }

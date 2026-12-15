@@ -150,4 +150,33 @@ public class Server {
             exchange.close();
         }
     }
+
+        // Send each API request to its feature class.
+    static Object route(Connection db, User user, String tab, String action,
+                        Map<String, String> data) throws SQLException {
+        return switch (tab) {
+            case "employees" -> Employees.run(db,user,action,data);
+            case "admins" -> Admins.run(db,user,action,data);
+            case "customers" -> Customers.run(db,user,action,data);
+            case "products" -> Products.run(db,user,action,data);
+            case "inventory" -> Inventory.run(db,user,action,data);
+            case "shops" -> Shops.run(db,user,action,data);
+            case "suppliers" -> Suppliers.run(db,user,action,data);
+            case "purchase" -> PurchaseOrders.run(db,user,action,data);
+            case "returns" -> SaleReturns.run(db,user,action,data);
+            case "supplier-returns" -> SupplierReturns.run(db,user,action,data);
+            case "sales" -> SalesOrders.run(db,user,action,data);
+            case "discounts" -> Discounts.run(db,user,action,data);
+            case "profit" -> Profit.run(db,user,action,data);
+            case "damage" -> DamagedProducts.run(db,user,action,data);
+            case "operations" -> DailyOperations.run(db,user,action,data);
+            case "notifications" -> Notifications.run(db,user,action,data);
+            case "batches" -> Batches.run(db,user,action,data);
+            case "expenses" -> Expenses.run(db,user,action,data);
+            case "payroll" -> Payroll.run(db,user,action,data);
+            case "transfers" -> Transfers.run(db,user,action,data);
+            default -> throw new Problem(404,"Unknown tab.");
+        };
+    }
+    
 }

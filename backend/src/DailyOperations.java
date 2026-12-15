@@ -17,6 +17,9 @@ class DailyOperations {
             return list(db, user, data);
         }
 
+        if (action.equals("transfer")) {
+            return Transfers.add(db, user, data);
+        }
         return unknown();
     }
 

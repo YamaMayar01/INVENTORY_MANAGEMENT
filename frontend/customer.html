@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Customer Login &amp; Signup</title>
+    <link rel="stylesheet" href="css/role.css">
+</head>
+<body>
+    <main id="authContainer">
+        <form id="loginForm" class="login">
+            <h1>Login</h1>
+            <label for="loginUsername">Username</label>
+            <input id="loginUsername" type="text" autocomplete="username" required>
+
+            <label for="loginPassword">Password</label>
+            <input id="loginPassword" type="password" autocomplete="current-password" required>
+
+            <button type="submit">Login</button>
+            <p class="switch-text">Don't have an account? <a href="#signupForm" id="showSignup">Sign Up</a></p>
+            <p class="message" role="status" id="loginMessage"></p>
+        </form>
+
+        <form id="signupForm" class="register">
+            <h1>Create Account</h1>
+            <label for="customerName">Full name</label>
+            <input id="customerName" type="text" required>
+
+            <label for="customerUsername">Username</label>
+            <input id="customerUsername" type="text" autocomplete="username" required>
+
+            <label for="customerPhone">Phone</label>
+            <input id="customerPhone" type="tel" required>
+
+            <label for="customerEmail">Email</label>
+            <input id="customerEmail" type="email" required>
+
+            <label for="customerAddress">Address</label>
+            <input id="customerAddress" type="text" required>
+
+            <label for="customerPassword">Password</label>
+            <input id="customerPassword" type="password" minlength="8" autocomplete="new-password" required>
+
+            <label for="confirmPassword">Confirm password</label>
+            <input id="confirmPassword" type="password" minlength="8" autocomplete="new-password" required>
+
+            <button type="submit">Create Account</button>
+            <p class="switch-text">Already have an account? <a href="#loginForm" id="showLogin">Sign In</a></p>
+            <p class="message" role="status" id="signupMessage"></p>
+        </form>
+
+        <a href="index.html">Back to Welcome</a>
+    </main>
+    <script src="js/api.js"></script>
+    <script src="js/customer.js"></script>
+</body>
+</html>

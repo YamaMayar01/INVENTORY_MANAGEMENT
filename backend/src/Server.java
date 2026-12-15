@@ -394,5 +394,15 @@ public class Server {
         return new java.math.BigDecimal(row.get(key).toString());
     }
 
+        // Allow administrators only.
+    static void admin(User user) {
+        if (!user.admin()) throw new Problem(403,"Administrator access required.");
+    }
+
+    // Reject customer accounts.
+    static void staff(User user) {
+        if (user.customer()) throw new Problem(403,"Staff access required.");
+    }
+
 
 }

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Inventory Dashboard</title>
+    <link rel="stylesheet" href="css/dashboard.css">
+    <script defer src="js/api.js"></script>
+    <script defer src="js/reports.js"></script>
+    <script defer src="js/dashboard.js"></script>
+</head>
+<body>
+    <header class="topbar">
+        <a class="brand" href="/">Inventory Management System</a>
+        <div class="actions">
+            <button id="notifications" type="button">Notifications</button>
+            <div id="identity"></div>
+            <button id="logout" type="button">Sign out</button>
+        </div>
+    </header>
+    <aside class="sidebar">
+        <nav id="tabs" aria-label="Dashboard"></nav>
+    </aside>
+    <main>
+        <section class="heading"><h1 id="title">Dashboard</h1><p id="status" role="status"></p></section>
+        <section id="content" aria-label="Dashboard content"></section>
+    </main>
+    <dialog id="detail">
+        <div class="actions no-print">
+            <button id="print" type="button">Print receipt</button>
+            <button id="close" type="button">Close</button>
+        </div>
+        <div id="detailBody"></div>
+    </dialog>
+</body>
+</html>
+
+

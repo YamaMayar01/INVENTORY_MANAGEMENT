@@ -403,6 +403,55 @@ public class Server {
     static void staff(User user) {
         if (user.customer()) throw new Problem(403,"Staff access required.");
     }
+        // Return a success message.
+    static Object ok() {
+        return Map.of("message","Saved.");
+    }
+
+    // Report an unsupported action.
+    static Object unknown() {
+        throw new Problem(404,"Unknown action.");
+    }
+
+    // Convert Java values to JSON without an external library.
+    static String json(Object value) {
+        if (value == null) return "null";
+
+        if (value instanceof Number || value instanceof Boolean)
+            return value.toString();
+
+        if (value instanceof Map<?,?> map) {
+            var items = new StringJoiner(",","{","}");
+            map.forEach((key,item) -> items.add(json(key)+":"+json(item)));
+            return items.toString();
+        }
+
+        if (value instanceof Iterable<?> list) {
+            var items = new StringJoiner(",","[","]");
+            list.forEach(item -> items.add(json(item)));
+            return items.toString();
+        }
+
+        var out = new StringBuilder("\"");
+
+        for (char c : value.toString().toCharArray()) {
+            if (c == '"' || c == '\\') out.append('\\').append(c);
+            else if (c < 32) out.append(String.format("\\u%04x",(int)c));
+            else out.append(c);
+        }
+
+        return out.append('"').toString();
+    }
+
+    // Store an HTTP error status and message.
+    static class Problem extends RuntimeException {
+        final int status;
+
+        Problem(int status,String message) {
+            super(message);
+            this.status=status;
+        }
+    }
 
 
 }

@@ -13,6 +13,7 @@ final class SaleReturns {
         return switch (action) {
             case "list" -> list(db, 0);
             case "add" -> add(db, user, data);
+            case "send" -> sendToSupplier(db, user, id(data, "id"));
             default -> unknown();
         };
     }
@@ -89,4 +90,13 @@ final class SaleReturns {
     }
 
 
+
+    private static Object sendToSupplier(Connection db, User user, long id) throws SQLException {
+        int changed = update(db, """
+            UPDATE IMS_SALE_RETURN SET status='SUPPLIER_SENT',sent_at=SYSDATE,sent_by=?
+            WHERE id=? AND status='SUPPLIER_PENDING'
+            """, user.id(), id);
+        if (changed != 1) throw new Problem(409, "Only returns awaiting the supplier can be marked sent.");
+        return ok();
+    }
 }

@@ -1,4 +1,3 @@
-
 package com.inventory;
 
 import java.sql.*;
@@ -107,7 +106,7 @@ class Orders {
         if (action.equals("receive") &&
             kind.equals("PURCHASE")) {
 
-            return receive(db, data);
+            return receive(db, user, data);
         }
 
         if (action.equals("pay")) {
@@ -332,14 +331,14 @@ class Orders {
 
 
     // Receive purchased products
-    static Object receive(Connection db,
+    static Object receive(Connection db, User user,
                           Map<String, String> data)
                           throws SQLException {
 
         long order = id(data, "id");
 
         String sql = """
-            SELECT shop_id, received_at, cancelled_at, supplier_id
+            SELECT shop_id, received_at, cancelled_at, supplier_id, payment, total, paid
             FROM IMS_ORDERS
             WHERE id = ?
             AND kind = 'PURCHASE'
@@ -391,6 +390,25 @@ class Orders {
             """;
 
         update(db, updateSql, order);
+
+        // Record any missing cash payment after receipt, including trigger-created records.
+        if (!"CREDIT".equals(header.get("payment"))) {
+            BigDecimal total = number(header, "total");
+            BigDecimal recorded = number(one(db, """
+                SELECT NVL(SUM(amount), 0) recorded
+                FROM IMS_PAYMENT WHERE order_id = ?
+                """, order), "recorded");
+            BigDecimal missing = total.subtract(recorded);
+            if (missing.signum() < 0) {
+                throw new Problem(409, "Purchase payment records exceed the total.");
+            }
+            if (missing.signum() > 0) {
+                update(db, """
+                    INSERT INTO IMS_PAYMENT (order_id, amount, actor_id)
+                    VALUES (?, ?, ?)
+                    """, order, missing, user.id());
+            }
+        }
 
         return ok();
     }
@@ -524,9 +542,6 @@ class Orders {
                     date = date.plusDays(7);
 
                     due = Date.valueOf(date);
-                    if (due.toLocalDate().isBefore(LocalDate.now(java.time.ZoneId.of("Asia/Kabul")))) {
-                        throw new Problem(400, "Due date cannot be in the past.");
-                    }
 
                 } else {
 
@@ -578,7 +593,7 @@ class Orders {
 
         // Add products and calculate total
         BigDecimal total = addItems(
-            db, items, order, shop, sale, supplier
+            db, items, order, shop, sale
         );
 
         Inventory.lockActiveShop(db, shop);
@@ -757,8 +772,7 @@ class Orders {
         Map<Long, String[]> items,
         long order,
         long shop,
-        boolean sale,
-        Long supplier) throws SQLException {
+        boolean sale) throws SQLException {
 
         BigDecimal total = BigDecimal.ZERO;
 
@@ -771,7 +785,7 @@ class Orders {
 
             // Get product information
             String sql = """
-                SELECT price, supplier_id, unit
+                SELECT price, unit
                 FROM IMS_PRODUCT
                 WHERE id = ?
                 AND active = 1
@@ -787,6 +801,9 @@ class Orders {
 
             if (sale) {
 
+                // Product locks serialize competing sale requests for the same product.
+                checkAvailableStock(db, shop, product, order, count);
+                // The current schema uses a global product selling price.
                 unit = number(row, "price");
 
                 cost = BigDecimal.ZERO;
@@ -824,6 +841,24 @@ class Orders {
         return total;
     }
 
+    // Pending sales act as logical reservations until completed or cancelled.
+    private static void checkAvailableStock(Connection db, long shop, long product,
+                                            long order, BigDecimal quantity) throws SQLException {
+        BigDecimal available = number(one(db, """
+            SELECT NVL((SELECT SUM(quantity) FROM IMS_STOCK
+                        WHERE shop_id = ? AND product_id = ?), 0)
+                 - NVL((SELECT SUM(l.quantity) FROM IMS_ORDER_ITEMS l
+                        JOIN IMS_ORDERS o ON o.id = l.order_id
+                        WHERE o.shop_id = ? AND l.product_id = ?
+                          AND o.kind = 'SALE' AND o.received_at IS NULL
+                          AND o.cancelled_at IS NULL AND o.id <> ?), 0) available
+            FROM dual
+            """, shop, product, shop, product, order), "available");
+        if (quantity.compareTo(available) > 0) {
+            throw new Problem(409, "Insufficient available stock for product " + product + ".");
+        }
+    }
+
     static Object complete(Connection db,long order) throws SQLException {
         var header = one(db,"""
             SELECT shop_id,received_at,cancelled_at FROM IMS_ORDERS
@@ -838,6 +873,7 @@ class Orders {
         for (var line : lines) {
             long product = number(line,"product_id").longValueExact();
             BigDecimal quantity = number(line,"quantity");
+            checkAvailableStock(db, shop, product, order, quantity);
             var allocations = Batches.take(db,shop,product,quantity,true);
             for (var allocation : allocations) {
                 update(db,"INSERT INTO IMS_SALES_BATCH(order_id,product_id,batch_id,quantity,unit_cost) VALUES(?,?,?,?,?)",

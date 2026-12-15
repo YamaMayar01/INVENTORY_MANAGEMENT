@@ -1,4 +1,3 @@
-
 package com.inventory;
 
 import java.math.BigDecimal;
@@ -38,7 +37,6 @@ class Inventory {
 
         return unknown();
     }
-
 
     // Confirm a stock reduction and use the existing damaged-products transaction.
     private static Object correctStock(Connection db, User user, Map<String, String> data) throws SQLException {
@@ -181,7 +179,6 @@ class Inventory {
         return Map.of("message", "Stock record deleted from this location.");
     }
 
-
     // Edit stock metadata without directly changing its quantity.
     static Object edit(Connection db, User user, Map<String, String> data) throws SQLException {
 
@@ -229,7 +226,6 @@ class Inventory {
         return ok();
     }
 
-
     // Set the maximum for an active retail shop, inserting a zero-stock record if needed.
     static void setShopMaximum(Connection db, long product, long shop, Integer limit) throws SQLException {
         requireRetailShop(db, shop);
@@ -264,7 +260,6 @@ class Inventory {
         }
     }
 
-
     // Lock an active product for the current transaction.
     static void lock(Connection db, long product) throws SQLException {
         one(db, "SELECT id, cost, price "
@@ -279,7 +274,6 @@ class Inventory {
                 + "WHERE id = ? AND active = 1 "
                 + "FOR UPDATE", shop);
     }
-
 
     // Validate quantity using the active product's base unit.
     static BigDecimal productQuantity(Connection db, long product, String value) throws SQLException {
@@ -301,9 +295,8 @@ class Inventory {
         return amount;
     }
 
-    static void add(Connection db, long shop,
-                    long product, java.math.BigDecimal quantity)
-                    throws SQLException {
+    // Add to existing stock or create a new stock record.
+    static void add(Connection db, long shop, long product, BigDecimal quantity) throws SQLException {
 
         lockActiveShop(db, shop);
 
@@ -313,11 +306,7 @@ class Inventory {
                    + "WHERE shop_id = ? "
                    + "AND product_id = ?";
 
-        int result = update(db, sql,
-                            quantity, shop, product);
-
-        if (result == 0) {
-
+        if (update(db, sql, quantity, shop, product) == 0) {
             String insertSql = "INSERT INTO IMS_STOCK "
                              + "(shop_id, product_id, quantity) "
                              + "VALUES (?, ?, ?)";
@@ -326,11 +315,9 @@ class Inventory {
         }
     }
 
-
-    // Add stock with maximum quantity
-    static void addWithLimit(Connection db, long shop,
-                             long product, java.math.BigDecimal count, int limit)
-                             throws SQLException {
+    // Add stock and store the supplied maximum quantity.
+    static void addWithLimit(Connection db, long shop, long product, BigDecimal count, int limit)
+            throws SQLException {
 
         lockActiveShop(db, shop);
 
@@ -341,26 +328,18 @@ class Inventory {
                    + "WHERE shop_id = ? "
                    + "AND product_id = ?";
 
-        int result = update(db, sql,
-                            count, limit, shop, product);
-
-        if (result == 0) {
-
+        if (update(db, sql, count, limit, shop, product) == 0) {
             String insertSql = "INSERT INTO IMS_STOCK "
                              + "(shop_id, product_id, "
                              + "quantity, max_quantity) "
                              + "VALUES (?, ?, ?, ?)";
 
-            update(db, insertSql,
-                   shop, product, count, limit);
+            update(db, insertSql, shop, product, count, limit);
         }
     }
 
-
-    // Remove stock
-    static void remove(Connection db, long shop,
-                       long product, java.math.BigDecimal quantity)
-                       throws SQLException {
+    // Remove stock only when the recorded quantity is sufficient.
+    static void remove(Connection db, long shop, long product, BigDecimal quantity) throws SQLException {
 
         String sql = "UPDATE IMS_STOCK "
                    + "SET quantity = quantity - ?, "
@@ -369,15 +348,8 @@ class Inventory {
                    + "AND product_id = ? "
                    + "AND quantity >= ?";
 
-        int result = update(db, sql,
-                            quantity, shop,
-                            product, quantity);
-
-        if (result == 0) {
-
-            throw new Problem(409,
-                "Insufficient stock at this shop for product "
-                + product + ".");
+        if (update(db, sql, quantity, shop, product, quantity) == 0) {
+            throw new Problem(409, "Insufficient stock at this shop for product " + product + ".");
         }
     }
 }

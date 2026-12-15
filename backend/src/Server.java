@@ -248,6 +248,17 @@ public class Server {
         exchange.sendResponseHeaders(status,bytes.length);
         exchange.getResponseBody().write(bytes);
     }
-    
+        // Convert URL-encoded form fields into a map.
+    static void decode(String form,Map<String,String> data) {
+        if (form == null || form.isEmpty()) return;
+
+        for (String entry : form.split("&")) {
+            String[] pair = entry.split("=",2);
+
+            data.put(URLDecoder.decode(pair[0],StandardCharsets.UTF_8),
+                pair.length == 2 ? URLDecoder.decode(pair[1],StandardCharsets.UTF_8) : "");
+        }
+    }
+
 
 }

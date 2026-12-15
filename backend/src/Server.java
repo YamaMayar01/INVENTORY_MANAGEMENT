@@ -361,5 +361,38 @@ public class Server {
         return list.get(0);
     }
 
+        // Read a required form field.
+    static String field(Map<String,String> data,String key) {
+        String value = data.getOrDefault(key,"").strip();
+        if (value.isEmpty()) throw new Problem(400,"Missing "+key+".");
+        return value;
+    }
+
+    // Validate a positive record ID.
+    static long id(Map<String,String> data,String key) {
+        long value = Long.parseLong(field(data,key));
+        if (value < 1) throw new IllegalArgumentException();
+        return value;
+    }
+
+    // Validate a quantity within the allowed range.
+    static int quantity(Map<String,String> data,String key, int minimum) {
+        int value = Integer.parseInt(field(data,key));
+        if (value < minimum || value > 999999999) throw new IllegalArgumentException();
+        return value;
+    }
+
+    // Validate a nonnegative monetary amount with two decimal places.
+    static java.math.BigDecimal money(Map<String,String> data,String key) {
+        var value = new java.math.BigDecimal(field(data,key)).setScale(2,java.math.RoundingMode.UNNECESSARY);
+        if (value.signum()<0 || value.precision()>12) throw new IllegalArgumentException();
+        return value;
+    }
+
+    // Convert a database value to a decimal number.
+    static java.math.BigDecimal number(Map<String,Object> row,String key) {
+        return new java.math.BigDecimal(row.get(key).toString());
+    }
+
 
 }

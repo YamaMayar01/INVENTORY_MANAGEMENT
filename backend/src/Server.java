@@ -290,6 +290,76 @@ public class Server {
 
         return user;
     }
+        // Prepare SQL with parameters to prevent SQL injection.
+    static PreparedStatement statement(Connection db,String sql,Object... values) throws SQLException {
+        PreparedStatement stmt = db.prepareStatement(sql);
+        try {
+            bind(stmt,values);
+            return stmt;
+        } catch (SQLException error) {
+            stmt.close();
+            throw error;
+        }
+    }
+
+    // Set the values of SQL placeholders.
+    static void bind(PreparedStatement stmt,Object... values) throws SQLException {
+        for (int i=0;i<values.length;i++) stmt.setObject(i+1,values[i]);
+    }
+
+    // Execute an INSERT, UPDATE or DELETE statement.
+    static int update(Connection db,String sql,Object... values) throws SQLException {
+        try (var stmt = statement(db,sql,values)) {
+            return stmt.executeUpdate();
+        }
+    }
+
+    // Insert a record and return its generated ID.
+    static long insert(Connection db,String sql,Object... values) throws SQLException {
+        try (var stmt = db.prepareStatement(sql,new String[]{"ID"})) {
+            bind(stmt,values);
+            stmt.executeUpdate();
+
+            try (var keys = stmt.getGeneratedKeys()) {
+                if (!keys.next()) throw new SQLException("Missing generated ID");
+                return keys.getLong(1);
+            }
+        }
+    }
+
+    // Read query results as a list of maps.
+    static List<Map<String,Object>> rows(Connection db,String sql,Object... values) throws SQLException {
+        try (var stmt = statement(db,sql,values); var result = stmt.executeQuery()) {
+            var rows = new ArrayList<Map<String,Object>>();
+            var columns = result.getMetaData();
+
+            while (result.next()) {
+                var row = new LinkedHashMap<String,Object>();
+
+                for (int i=1;i<=columns.getColumnCount();i++) {
+                    Object value = result.getObject(i);
+
+                    if (value != null && !(value instanceof Number) && !(value instanceof String))
+                        value = result.getString(i);
+
+                    row.put(columns.getColumnLabel(i).toLowerCase(Locale.ROOT),value);
+                }
+
+                rows.add(row);
+            }
+
+            return rows;
+        }
+    }
+
+    // Return the first record or report that it is missing.
+    static Map<String,Object> one(Connection db,String sql,Object... values) throws SQLException {
+        var list = rows(db,sql,values);
+
+        if (list.isEmpty()) throw new Problem(404,"Record unavailable.");
+
+        return list.get(0);
+    }
 
 
 }

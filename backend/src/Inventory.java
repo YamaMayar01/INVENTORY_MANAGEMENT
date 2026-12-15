@@ -60,11 +60,9 @@ class Inventory {
             "reason", "Stock reduction: " + reason));
     }
 
-    // Show warehouse stock
-    static Object warehouseList(Connection db)
-                                throws SQLException {
-
-        String sql = """
+    // List active warehouse products, including products not yet stocked.
+    static Object warehouseList(Connection db) throws SQLException {
+        return rows(db, """
             SELECT h.id shop_id,
                    h.name shop,
                    p.id product_id,
@@ -112,17 +110,12 @@ class Inventory {
                     ELSE 1
                 END,
                 p.name, p.id
-            """;
-
-        return rows(db, sql);
+            """);
     }
 
-
-    // Show all stock
-    static Object list(Connection db)
-                       throws SQLException {
-
-        String sql = """
+    // List existing stock at active locations.
+    static Object list(Connection db) throws SQLException {
+        return rows(db, """
             SELECT s.shop_id,
                    h.name shop,
                    s.product_id,
@@ -146,11 +139,8 @@ class Inventory {
             AND p.active = 1
 
             ORDER BY h.name, p.name
-            """;
-
-        return rows(db, sql);
+            """);
     }
-
 
     // Delete stock record
     static Object delete(Connection db,

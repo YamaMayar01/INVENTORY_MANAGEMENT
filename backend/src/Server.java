@@ -452,6 +452,13 @@ public class Server {
             this.status=status;
         }
     }
+        // Execute an Oracle stored procedure.
+    static void call(Connection db, String sql, Object... values) throws SQLException {
+        try (CallableStatement procedure = db.prepareCall(sql)) {
+            bind(procedure, values);
+            procedure.execute();
+        }
+    }
 
 
 }

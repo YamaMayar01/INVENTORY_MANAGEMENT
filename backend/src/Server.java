@@ -50,4 +50,33 @@ public class Server {
         if (Arrays.asList(args).contains("--edge"))
             openWelcomeTabs(welcomeAddresses);
     }
+
+        // Open the welcome pages in Microsoft Edge when requested.
+    private static void openWelcomeTabs(List<String> welcomeAddresses) {
+        try {
+            for (String variable : List.of("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")) {
+                String directory = System.getenv(variable);
+
+                if (directory == null) continue;
+
+                Path edge = Path.of(directory, "Microsoft", "Edge", "Application", "msedge.exe");
+
+                if (Files.isRegularFile(edge)) {
+                    List<String> command = new ArrayList<>(List.of(edge.toString(), "--new-window"));
+                    command.addAll(welcomeAddresses);
+                    new ProcessBuilder(command).start();
+                    return;
+                }
+            }
+
+            for (String welcomeAddress : welcomeAddresses) {
+                new ProcessBuilder("rundll32.exe", "url.dll,FileProtocolHandler",
+                        "microsoft-edge:" + welcomeAddress).start();
+            }
+
+        } catch (IOException error) {
+            System.err.println("Could not open Edge. Use the welcome page addresses printed above.");
+        }
+    }
+    
 }

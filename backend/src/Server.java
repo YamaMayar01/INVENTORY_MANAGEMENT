@@ -78,5 +78,76 @@ public class Server {
             System.err.println("Could not open Edge. Use the welcome page addresses printed above.");
         }
     }
-    
+        // Receive HTTP requests and return responses.
+    static void handle(HttpExchange exchange) throws IOException {
+        String path = exchange.getRequestURI().getPath();
+        try {
+            if (!path.startsWith("/api/")) {
+                if (!exchange.getRequestMethod().equals("GET")) throw new Problem(405,"Use GET.");
+                serve(exchange, path);
+                return;
+            }
+
+            if (path.equals("/api/revision/list") && exchange.getRequestMethod().equals("GET")) {
+                String session = token(exchange);
+                User user = session == null ? null : sessions.get(session);
+                if (user == null || !user.expires().isAfter(Instant.now())) throw new Problem(401, "Sign in required.");
+                send(exchange, 200, "application/json", json(Map.of("revision", revision.get())));
+                return;
+            }
+
+            String[] parts = path.substring(5).split("/");
+            String tab = parts[0];
+            String action = parts.length == 2 ? parts[1] : "list";
+            String method = exchange.getRequestMethod();
+            if (!(method.equals("POST") || method.equals("GET"))) throw new Problem(405,"Unsupported method.");
+            Map<String,String> data = new HashMap<>();
+            decode(exchange.getRequestURI().getRawQuery(), data);
+            if (method.equals("POST")) {
+                String origin = exchange.getRequestHeaders().getFirst("Origin");
+                if (origin != null && !origin.equals("http://127.0.0.1:" + exchange.getLocalAddress().getPort()))
+                    throw new Problem(403,"Invalid origin.");
+                byte[] body = exchange.getRequestBody().readNBytes(65537);
+                if (body.length > 65536) throw new Problem(413,"Form too large.");
+                decode(new String(body,StandardCharsets.UTF_8), data);
+            } else if (!Set.of("list","detail","options","report","history","batch-stock").contains(action)) {
+                throw new Problem(405,"Use POST.");
+            }
+
+            // Run the request inside a database transaction.
+            try (Connection db = Connn.open()) {
+                db.setAutoCommit(false);
+                Object result;
+                try {
+                    if (tab.equals("auth")) result = Accounts.auth(db, exchange, action, data);
+                    else {
+                        User user = requireUser(db, exchange);
+                        if (method.equals("POST")) Audit.begin(db, user.id(), tab + "/" + action);
+                        result = route(db, user, tab, action, data);
+                    }
+                    // Save changes only when the request succeeds.
+                    db.commit();
+                    if (method.equals("POST") && (!tab.equals("auth") || action.equals("signup"))) {
+                        revision.incrementAndGet();
+                    }
+                } catch (Exception error) {
+                    // Undo changes if the request fails.
+                    db.rollback();
+                    throw error;
+                }
+                send(exchange,200,"application/json",json(result));
+            }
+        } catch (Problem error) {
+            send(exchange,error.status,"application/json",json(Map.of("error",error.getMessage())));
+        } catch (IllegalArgumentException error) {
+            send(exchange,400,"application/json",json(Map.of("error","Check the form values.")));
+        } catch (SQLException error) {
+            handleDatabaseError(exchange, error);
+        } catch (Exception error) {
+            error.printStackTrace();
+            send(exchange,500,"application/json",json(Map.of("error","Unexpected server error.")));
+        } finally {
+            exchange.close();
+        }
+    }
 }

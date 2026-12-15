@@ -173,37 +173,31 @@ class Inventory {
     }
 
 
-    // Edit stock information
-    static Object edit(Connection db, User user,
-                       Map<String, String> data)
-                       throws SQLException {
+    // Edit stock metadata without directly changing its quantity.
+    static Object edit(Connection db, User user, Map<String, String> data) throws SQLException {
 
         long product = id(data, "product_id");
         long shop = id(data, "shop_id");
 
         if (data.containsKey("quantity"))
-            throw new Problem(400,"Stock quantity can only change through stock transactions.");
-        lock(db,product);
+            throw new Problem(400, "Stock quantity can only change through stock transactions.");
+        lock(db, product);
         lockActiveShop(db, shop);
 
         String location = data.get("location");
 
-        Integer limit = null;
-
         String max = data.getOrDefault("max_quantity", "");
+        Integer limit = max.isBlank() ? null : quantity(data, "max_quantity", 1);
 
-        if (!max.isBlank()) {
-
-            limit = quantity(data, "max_quantity", 1);
-        }
-
+        // Set or clear a maximum only for an active retail shop.
         int setLimit = limit != null || "1".equals(data.get("clear_max_quantity")) ? 1 : 0;
         if (setLimit == 1) {
             requireRetailShop(db, shop);
         }
         String timestamp = getTimestamp(data);
-        Integer alarm = data.containsKey("alarm") ? quantity(data,"alarm",0) : null;
-        // Update stock
+        Integer alarm = data.containsKey("alarm") ? quantity(data, "alarm", 0) : null;
+
+        // Update only the supplied metadata fields.
         String sql = """
             UPDATE IMS_STOCK
             SET location = CASE WHEN ? = 1 THEN ? ELSE location END,
@@ -219,12 +213,15 @@ class Inventory {
 
         int changed = update(db, sql, data.containsKey("location") ? 1 : 0, location,
                 setLimit, limit, alarm, timestamp, shop, product);
-        if (changed == 0) throw new Problem(404,"Stock record not found for this location.");
+        if (changed == 0) {
+            throw new Problem(404, "Stock record not found for this location.");
+        }
 
         return ok();
     }
 
 
+    // Set the maximum for an active retail shop, inserting a zero-stock record if needed.
     static void setShopMaximum(Connection db, long product, long shop, Integer limit) throws SQLException {
         requireRetailShop(db, shop);
         int changed = update(db, """
@@ -243,30 +240,18 @@ class Inventory {
         one(db, "SELECT id FROM IMS_SHOP WHERE id=? AND active=1 AND warehouse=0 FOR UPDATE", shop);
     }
 
-    // Convert date and time
+    // Convert the supplied local date and time to the Oracle query format.
     static String getTimestamp(Map<String, String> data) {
-
         if (!data.containsKey("updated_at")) {
             return null;
         }
 
         try {
-
-            String date = field(data, "updated_at");
-
-            LocalDateTime time = LocalDateTime.parse(date);
-
-            DateTimeFormatter format =
-                DateTimeFormatter.ofPattern(
-                    "uuuu-MM-dd HH:mm:ss"
-                );
-
+            LocalDateTime time = LocalDateTime.parse(field(data, "updated_at"));
+            DateTimeFormatter format = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
             return time.format(format);
-
         } catch (DateTimeParseException error) {
-
-            throw new Problem(400,
-                "Enter a valid Updated At date and time.");
+            throw new Problem(400, "Enter a valid Updated At date and time.");
         }
     }
 

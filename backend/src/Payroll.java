@@ -1,5 +1,6 @@
 package com.inventory;
 
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Map;
@@ -28,5 +29,11 @@ class Payroll {
                 """);
             default -> unknown();
         };
+    }
+
+    static BigDecimal monthlySalary(Map<String, String> data) {
+        var salary = money(data, "monthly_salary");
+        if (salary.signum() <= 0) throw new Problem(400, "Enter a positive monthly salary.");
+        return salary;
     }
 }

@@ -72,26 +72,37 @@ class Batches {
                 """, shop, product, item.get("supplier_id"), number(item, "cost"), unallocated, unallocated);
     }
 
-    static List<Allocation> take(Connection db,long shop,long product,BigDecimal quantity,boolean sale) throws SQLException {
-        synchronize(db,shop,product);
-        Inventory.remove(db,shop,product,quantity);
-        String expiry = sale ? " AND (expiry_date IS NULL OR expiry_date >= TRUNC(SYSDATE))" : "";
-        var batches = rows(db,"""
+    // Allocate the oldest eligible batches first. Sales exclude expired stock.
+    static List<Allocation> take(Connection db, long shop, long product,
+                                 BigDecimal quantity, boolean sale) throws SQLException {
+        synchronize(db, shop, product);
+        Inventory.remove(db, shop, product, quantity);
+
+        String expiryFilter = sale ? " AND (expiry_date IS NULL OR expiry_date >= TRUNC(SYSDATE))" : "";
+        List<Map<String, Object>> batches = rows(db, """
             SELECT id,quantity,unit_cost,supplier_id,purchase_order_id,received_at,expiry_date
             FROM IMS_PRODUCT_BATCH WHERE shop_id=? AND product_id=? AND quantity>0
-            """ + expiry + " ORDER BY received_at,id FOR UPDATE",shop,product);
-        BigDecimal left = quantity;
+            """ + expiryFilter + " ORDER BY received_at,id FOR UPDATE", shop, product);
+
+        BigDecimal remaining = quantity;
         List<Allocation> taken = new ArrayList<>();
-        for (var batch : batches) {
-            if (left.signum() == 0) break;
-            BigDecimal units = left.min(number(batch,"quantity"));
-            long id = number(batch,"id").longValueExact();
-            update(db,"UPDATE IMS_PRODUCT_BATCH SET quantity=quantity-? WHERE id=?",units,id);
-            taken.add(new Allocation(id,units,number(batch,"unit_cost"),batch.get("supplier_id"),
-                    batch.get("purchase_order_id"),batch.get("received_at"),batch.get("expiry_date")));
-            left = left.subtract(units);
+
+        for (Map<String, Object> batch : batches) {
+            if (remaining.signum() == 0) {
+                break;
+            }
+            BigDecimal units = remaining.min(number(batch, "quantity"));
+            long batchId = number(batch, "id").longValueExact();
+
+            update(db, "UPDATE IMS_PRODUCT_BATCH SET quantity=quantity-? WHERE id=?", units, batchId);
+            taken.add(new Allocation(batchId, units, number(batch, "unit_cost"), batch.get("supplier_id"),
+                    batch.get("purchase_order_id"), batch.get("received_at"), batch.get("expiry_date")));
+            remaining = remaining.subtract(units);
         }
-        if (left.signum() != 0) throw new Problem(409,"Insufficient eligible stock in the selected shop.");
+
+        if (remaining.signum() != 0) {
+            throw new Problem(409, "Insufficient eligible stock in the selected shop.");
+        }
         return taken;
     }
 

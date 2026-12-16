@@ -21,6 +21,11 @@ class Payroll {
                 JOIN IMS_ACCOUNT actor ON actor.id = e.actor_id
                 ORDER BY e.expense_date DESC, e.id DESC
                 """);
+            case "options" -> rows(db, """
+                SELECT id, name, role, username, monthly_salary FROM IMS_ACCOUNT
+                WHERE role IN ('ADMIN','EMPLOYEE') AND active=1 AND monthly_salary IS NOT NULL
+                ORDER BY name, id
+                """);
             default -> unknown();
         };
     }

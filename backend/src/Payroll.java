@@ -67,4 +67,12 @@ class Payroll {
             throw new Problem(409, "Set a monthly salary for this account before recording payment.");
         }
     }
+
+    private static void preventDuplicatePayment(Connection db, long accountId, YearMonth month) throws SQLException {
+        Date salaryMonth = Date.valueOf(month.atDay(1));
+        if (!rows(db, "SELECT expense_id FROM IMS_PAYROLL WHERE account_id=? AND salary_month=?",
+                accountId, salaryMonth).isEmpty()) {
+            throw new Problem(409, "A salary payment is already recorded for this person and month.");
+        }
+    }
 }

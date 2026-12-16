@@ -12,9 +12,14 @@ class Batches {
     record Allocation(long id, BigDecimal quantity, BigDecimal cost, Object supplier,
                       Object purchase, Object receivedAt, Object expiry) {}
 
-    static Object run(Connection db, User user, String action, Map<String,String> data) throws SQLException {
+    // Show batches to staff, optionally filtered by product and shop.
+    static Object run(Connection db, User user, String action,
+                      Map<String, String> data) throws SQLException {
         staff(user);
-        if (!action.equals("list")) return unknown();
+        if (!action.equals("list")) {
+            return unknown();
+        }
+
         long product = data.containsKey("product_id") ? id(data, "product_id") : 0;
         long shop = data.containsKey("shop_id") ? id(data, "shop_id") : 0;
         return rows(db, """

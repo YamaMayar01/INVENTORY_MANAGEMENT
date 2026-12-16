@@ -48,22 +48,28 @@ class Batches {
     }
 
     // Opening balances and manual stock additions have no original purchase batch.
-    static void synchronize(Connection db,long shop,long product) throws SQLException {
-        Inventory.lock(db,product);
-        var current = one(db,"""
+    static void synchronize(Connection db, long shop, long product) throws SQLException {
+        Inventory.lock(db, product);
+        Map<String, Object> current = one(db, """
             SELECT NVL((SELECT quantity FROM IMS_STOCK WHERE shop_id=? AND product_id=?),0) stock,
                    NVL((SELECT SUM(quantity) FROM IMS_PRODUCT_BATCH WHERE shop_id=? AND product_id=?),0) batches
             FROM dual
-            """,shop,product,shop,product);
-        BigDecimal unallocated = number(current,"stock").subtract(number(current,"batches"));
-        if (unallocated.signum() < 0) throw new Problem(409,"Stock must be reconciled with its batches.");
-        if (unallocated.signum() > 0) {
-            var item = one(db,"SELECT supplier_id, cost FROM IMS_PRODUCT WHERE id=?",product);
-            update(db,"""
+            """, shop, product, shop, product);
+
+        BigDecimal unallocated = number(current, "stock").subtract(number(current, "batches"));
+        if (unallocated.signum() < 0) {
+            throw new Problem(409, "Stock must be reconciled with its batches.");
+        }
+        if (unallocated.signum() == 0) {
+            return;
+        }
+
+        // Record only stock that is not already represented by a batch.
+        Map<String, Object> item = one(db, "SELECT supplier_id, cost FROM IMS_PRODUCT WHERE id=?", product);
+        update(db, """
                 INSERT INTO IMS_PRODUCT_BATCH(shop_id,product_id,supplier_id,unit_cost,received_quantity,quantity)
                 VALUES(?,?,?,?,?,?)
-                """,shop,product,item.get("supplier_id"),number(item,"cost"),unallocated,unallocated);
-        }
+                """, shop, product, item.get("supplier_id"), number(item, "cost"), unallocated, unallocated);
     }
 
     static List<Allocation> take(Connection db,long shop,long product,BigDecimal quantity,boolean sale) throws SQLException {

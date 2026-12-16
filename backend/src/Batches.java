@@ -32,16 +32,19 @@ class Batches {
             """, product, product, shop, shop);
     }
 
-    static void receive(Connection db,long shop,long product,BigDecimal quantity,BigDecimal cost,
-                        Object supplier,Object order,Object expiry) throws SQLException {
-        synchronize(db,shop,product);
-        Inventory.add(db,shop,product,quantity);
+    // Receive stock and preserve the purchase details in its batch.
+    static void receive(Connection db, long shop, long product,
+                        BigDecimal quantity, BigDecimal cost,
+                        Object supplier, Object order, Object expiry) throws SQLException {
+        synchronize(db, shop, product);
+        Inventory.add(db, shop, product, quantity);
         update(db, "UPDATE IMS_PRODUCT SET cost=? WHERE id=?", cost, product);
-        update(db,"""
+
+        update(db, """
             INSERT INTO IMS_PRODUCT_BATCH(shop_id,product_id,supplier_id,purchase_order_id,
                          unit_cost,received_quantity,quantity,expiry_date)
             VALUES(?,?,?,?,?,?,?,?)
-            """,shop,product,supplier,order,cost,quantity,quantity,expiry);
+            """, shop, product, supplier, order, cost, quantity, quantity, expiry);
     }
 
     // Opening balances and manual stock additions have no original purchase batch.

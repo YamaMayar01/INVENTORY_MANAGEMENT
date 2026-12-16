@@ -106,9 +106,12 @@ class Batches {
         return taken;
     }
 
+    // Calculate the total cost using each batch's original unit cost.
     static BigDecimal cost(List<Allocation> allocations) {
         BigDecimal total = BigDecimal.ZERO;
-        for (var allocation : allocations) total = total.add(allocation.cost().multiply(allocation.quantity()));
+        for (Allocation allocation : allocations) {
+            total = total.add(allocation.cost().multiply(allocation.quantity()));
+        }
         return total;
     }
 }

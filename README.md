@@ -2,6 +2,8 @@
 
 An academic group project developed at Kandahar University to manage inventory, purchasing, sales, stock transfers, customer accounts, and financial records through a web-based interface connected to Oracle Database.
 
+**Project status: Completed — Academic Group Project (2026)**
+
 ## Overview
 
 IMS brings warehouse and shop operations into one system. Its main objectives are to maintain accurate stock records, track product costs and selling prices, simplify daily business operations, reduce manual errors, and provide useful reports for decision-making.
@@ -85,6 +87,9 @@ The main application source files are organized as follows:
 
 ```text
 INVENTORY_MANAGEMENT/
+├── .vscode/
+│   ├── settings.json
+│   └── tasks.json
 ├── backend/
 │   └── src/
 │       ├── Connn.java
@@ -114,6 +119,8 @@ INVENTORY_MANAGEMENT/
 │       ├── Payroll.java
 │       └── Audit.java
 ├── database/                 # Oracle schema and PL/SQL scripts
+├── lib/
+│   └── ojdbc11.jar           # Oracle JDBC driver
 ├── frontend/
 │   ├── css/
 │   │   ├── role.css
@@ -130,11 +137,12 @@ INVENTORY_MANAGEMENT/
 │   ├── customer.html
 │   └── dashboard.html
 ├── docs/
+├── run.ps1                   # PowerShell launcher
 ├── .gitignore
 └── README.md
 ```
 
-Java source files use the `com.inventory` package. Compiled classes should be placed in a separate output directory.
+Java source files use the `com.inventory` package. The launcher compiles them into `backend/classes/com/inventory/`. Generated classes are not source files.
 
 ## Database Design
 
@@ -205,9 +213,9 @@ Purchase and sales orders share the `IMS_ORDERS` and `IMS_ORDER_ITEMS` tables. T
 
 ### Requirements
 
-- JDK 17 or newer compatible with the project
+- JDK 17 or newer compatible with the project, with `java` and `javac` available on PATH
 - Oracle Database 21c XE (service: `XEPDB1`)
-- Oracle JDBC driver (`ojdbc11.jar`)
+- Oracle JDBC driver at `lib/ojdbc11.jar`
 - Git
 - A web browser
 - SQL*Plus or Oracle SQL Developer for database installation
@@ -239,85 +247,99 @@ The connection is configured in `backend/src/Connn.java`.
 | Setting | Project default |
 | --- | --- |
 | JDBC URL | `jdbc:oracle:thin:@//localhost:1521/xepdb1` |
-| Database username | `inventory_user7` |
+| Database username | `IMS1` |
+| JDBC driver | `lib/ojdbc11.jar` |
 | Database password | `INVENTORY_DB_PASSWORD` environment variable |
 
 Update the JDBC URL or database username if your local Oracle environment differs. The Oracle database password is not the same as the application administrator password.
 
-In PowerShell, set the JDBC driver path and enter your local Oracle password:
+The project uses the local `lib/ojdbc11.jar` file. If it is not included in your checkout, obtain the Oracle JDBC driver from Oracle and place it in the `lib/` directory. No machine-specific Oracle installation path is required.
+
+### 4. Run the Application
+
+The PowerShell launcher (`run.ps1`) uses the project-local JDBC driver, compiles Java source files into `backend/classes/`, prompts for the Oracle schema password when necessary, checks the database connection and starts the Java HTTP server.
+
+#### Option A: Visual Studio Code
+
+1. Open the repository folder in VS Code.
+2. Press **Ctrl + Shift + B** to run the configured build task.
+3. Enter the Oracle password for `IMS1` when prompted.
+4. Open the local URL displayed by the server if the browser does not open automatically.
+
+The task configuration in `.vscode/tasks.json` launches `run.ps1`. The Java settings in `.vscode/settings.json` define the source directory, compiled output directory and local JDBC library.
+
+#### Option B: PowerShell
+
+From the repository root:
 
 ```powershell
-$jar = "C:\path\to\ojdbc11.jar"
-if (!(Test-Path $jar)) { throw "Oracle JDBC driver not found." }
-
-$secret = Read-Host "Oracle database password" -AsSecureString
-$credential = New-Object System.Management.Automation.PSCredential("inventory_user7", $secret)
-$env:INVENTORY_DB_PASSWORD = $credential.GetNetworkCredential().Password
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run.ps1
 ```
 
-Replace the driver path with the actual location on your computer.
-
-### 4. Compile the Backend
-
-Run the following commands from the project root in PowerShell:
+To compile and test the Oracle connection without starting the server:
 
 ```powershell
-$files = Get-ChildItem backend/src -Filter *.java
-javac -encoding UTF-8 -cp "$jar" -d backend/out $files.FullName
-if ($LASTEXITCODE -ne 0) { throw "Compilation failed." }
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -CheckConnection
 ```
 
-### 5. Test the Database Connection
-
-```powershell
-java -cp "backend/out;$jar" com.inventory.Connn
-```
-
-Expected output:
+Expected successful output includes:
 
 ```text
+Compilation successful.
 Database Connected
 ```
 
-### 6. Start the Application
+To start without automatically opening a browser:
 
 ```powershell
-java -cp "backend/out;$jar" com.inventory.Server
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -NoBrowser
 ```
 
-Open the local address printed by the server in a web browser. Keep the terminal open while the application is running. Press Ctrl+C to stop the server.
+If the JDK is not on PATH, pass its `bin` directory using `-JdkBin`.
 
-When finished, remove the password from the current PowerShell session:
+Keep the server terminal open while using the system. Press Ctrl+C to stop it. If you set the database password environment variable yourself, remove it from the current shell when finished:
 
 ```powershell
 Remove-Item Env:INVENTORY_DB_PASSWORD -ErrorAction SilentlyContinue
 ```
 
-## Testing and Validation
+### 5. Use the System
 
-The development process includes compiling the Java backend, checking the Oracle connection and reviewing individual modules through pull requests. Before final delivery, verify the integrated system using a test database:
+Select Administrator, Employee or Customer on the welcome page. Sign in using an authorized account, or register a new customer account. Each role has a dashboard with its authorized operations.
 
-- Administrator, employee and customer login and access permissions.
-- Product creation, stock limits, purchase receiving and FIFO sales.
-- Multi-item orders and transfers, sales returns and supplier returns.
-- Credit payments, discounts, expenses, payroll and reports.
-- Invalid input, unauthorized requests, duplicate requests and transaction rollback.
-- Database object validity, existing stock integrity and audit records.
+## Validation and Verification
+
+The application includes input validation, role-based access checks, database constraints, transaction handling and audit logging. The connection-check command provides a repeatable way to verify a local Oracle installation.
+
+The following scenarios are suitable for verifying the completed application in a local test environment:
+
+- Account registration, authentication, logout and permissions.
+- Product and inventory operations, stock limits, FIFO sales and multi-item orders.
+- Purchase receiving, stock transfers, sales returns and supplier returns.
+- Credit payments, discounts, expenses, payroll and financial reports.
+- Invalid data, unauthorized requests, duplicate submissions, transaction rollbacks and stock integrity.
 
 ## Development Status
 
+The academic implementation and project documentation are complete.
+
 | Component | Status |
 | --- | --- |
-| Database schema and PL/SQL | Implemented |
-| Database connectivity | Implemented |
-| Authentication and account management | Implemented |
-| Product and inventory management | Implemented |
-| Purchases, sales, transfers and returns | Implemented |
-| Finance, payroll and reports | Implemented |
-| Frontend and API integration | Implemented |
-| Final integration and live Oracle validation | Pending final verification |
+| Project structure and development environment | Completed |
+| Oracle schema and PL/SQL | Completed |
+| JDBC database connectivity | Completed |
+| Authentication and account management | Completed |
+| Products, categories and suppliers | Completed |
+| Warehouse, shop and inventory management | Completed |
+| Purchase and sales management | Completed |
+| Stock transfers and returns | Completed |
+| Discounts, credit and payments | Completed |
+| Expenses, payroll and reporting | Completed |
+| Activity logging and notifications | Completed |
+| Frontend and backend integration | Completed |
+| Startup scripts and documentation | Completed |
 
-Implemented modules are not a guarantee that every business scenario has been tested. Full system acceptance testing is required before deployment.
+The completion status refers to the academic project scope; local database configuration and operational verification are environment-specific.
 
 ## Version Control and Collaboration
 

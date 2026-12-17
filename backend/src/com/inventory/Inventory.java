@@ -79,6 +79,7 @@ class Inventory {
                    p.cost cost,
                    p.price,
                    NVL(s.quantity, 0) quantity,
+                   s.max_quantity,
                    TO_CHAR((
                        SELECT MIN(b.expiry_date) FROM IMS_PRODUCT_BATCH b
                        WHERE b.shop_id = h.id AND b.product_id = p.id AND b.quantity > 0
@@ -276,6 +277,77 @@ class Inventory {
     }
 
     // Validate quantity using the active product's base unit.
+    static Object saveLocationLimits(Connection db,Map<String,String> data) throws SQLException {
+        long product=id(data,"product_id"),shop=id(data,"shop_id");
+        lock(db,product);
+        lockActiveShop(db,shop);
+        String unit=(String)one(db,"SELECT unit FROM IMS_PRODUCT WHERE id=?",product).get("unit");
+        var rows=rows(db,"SELECT quantity,max_quantity,stock_alarm,location FROM IMS_STOCK WHERE shop_id=? AND product_id=? FOR UPDATE",shop,product);
+        var existing=rows.isEmpty() ? Map.<String,Object>of() : rows.get(0);
+        BigDecimal current=existing.isEmpty() ? BigDecimal.ZERO : number(existing,"quantity");
+        BigDecimal maximum=data.containsKey("maximum_stock") ? maximumStock(unit,data.get("maximum_stock"))
+            : existing.get("max_quantity")==null ? null : number(existing,"max_quantity");
+        BigDecimal alarm=data.containsKey("low_stock_alarm") ? stockLimit(unit,data.get("low_stock_alarm"))
+            : existing.get("stock_alarm")==null ? null : number(existing,"stock_alarm");
+        String location=data.containsKey("location") ? data.get("location").strip() : (String)existing.get("location");
+        validateLocationLimits(current,alarm,maximum,unit);
+        if (location!=null && location.length()>120) throw new Problem(400,"Location must be at most 120 characters.");
+        int changed=update(db,"""
+            UPDATE IMS_STOCK SET stock_alarm=?,max_quantity=?,location=?,updated_at=SYSDATE WHERE shop_id=? AND product_id=?
+            """,alarm,maximum,location,shop,product);
+        if (changed==0 && (alarm!=null || maximum!=null || (location!=null && !location.isBlank())))
+            update(db,"INSERT INTO IMS_STOCK(shop_id,product_id,quantity,stock_alarm,max_quantity,location) VALUES(?,?,0,?,?,?)",
+                shop,product,alarm,maximum,location);
+        return ok();
+    }
+
+    static BigDecimal maximumStock(String unit,String text) {
+        BigDecimal limit=stockLimit(unit,text);
+        if (limit!=null && limit.signum()==0)
+            throw new Problem(400,"Maximum Stock must be positive. Leave it blank for Unlimited.");
+        return limit;
+    }
+
+    static BigDecimal stockLimit(String unit,String text) {
+        if (text==null || text.isBlank()) return null;
+        BigDecimal value=new BigDecimal(text.strip());
+        return value.signum()==0 ? BigDecimal.ZERO : productQuantity(unit,value.toPlainString());
+    }
+
+    static void validateLocationLimits(BigDecimal current,BigDecimal alarm,BigDecimal maximum,String unit) {
+        if (maximum!=null && maximum.compareTo(current)<0) {
+            String amount=current.stripTrailingZeros().toPlainString() + " " + unit;
+            throw new Problem(400,"Maximum Stock cannot be less than Current Stock. Current Stock is "
+                + amount + ". Enter a maximum quantity of at least " + amount + ".");
+        }
+        validateLimits(alarm,maximum);
+    }
+
+    static void validateLimits(BigDecimal alarm,BigDecimal maximum) {
+        if (alarm!=null && maximum!=null && alarm.compareTo(maximum)>0)
+            throw new Problem(400,"Low Stock Alarm cannot exceed Maximum Stock.");
+    }
+
+    static void checkTransferCapacity(Connection db,long shop,long product,BigDecimal quantity,BigDecimal newAlarm) throws SQLException {
+        checkCapacity(db,shop,product,quantity,newAlarm,"transferred");
+    }
+
+    static void checkCapacity(Connection db,long shop,long product,BigDecimal quantity,BigDecimal newAlarm,String operation)
+            throws SQLException {
+        var stock=rows(db,"SELECT quantity,max_quantity,stock_alarm FROM IMS_STOCK WHERE shop_id=? AND product_id=? FOR UPDATE",shop,product);
+        if (stock.isEmpty() || stock.get(0).get("max_quantity")==null) return;
+        var current=stock.get(0);
+        BigDecimal maximum=number(current,"max_quantity");
+        BigDecimal alarm=newAlarm!=null ? newAlarm : current.get("stock_alarm")==null ? null : number(current,"stock_alarm");
+        validateLimits(alarm,maximum);
+        BigDecimal capacity=maximum.subtract(number(current,"quantity")).max(BigDecimal.ZERO);
+        if (quantity.compareTo(capacity)>0) {
+            String name=(String)one(db,"SELECT name FROM IMS_PRODUCT WHERE id=?",product).get("name");
+            throw new Problem(409,name + ": only " + capacity.stripTrailingZeros().toPlainString()
+                + " additional units can be " + operation + " at this location.");
+        }
+    }
+
     static BigDecimal productQuantity(Connection db, long product, String value) throws SQLException {
         var item = one(db, "SELECT unit FROM IMS_PRODUCT WHERE id=? AND active=1", product);
         return productQuantity((String) item.get("unit"), value);

@@ -98,6 +98,10 @@ class Orders {
             return create(db, user, kind, data);
         }
 
+        if (kind.equals("PURCHASE") && action.equals("add-product-lines")) {
+            return createPurchase(db, user, data);
+        }
+
         if (kind.equals("PURCHASE") && Set.of("add-product", "add-product-with-unit").contains(action)) {
             staff(user);
             return Products.saveProduct(db, user, data, "add");
@@ -149,6 +153,80 @@ class Orders {
         return unknown();
     }
 
+
+    private static Object createPurchase(Connection db,User user,Map<String,String> data) throws SQLException {
+        String token = UUID.fromString(field(data,"request_id")).toString();
+        var existing = purchaseByRequest(db,user,token);
+        if (!existing.isEmpty()) return existing.get(0);
+        int count = quantity(data,"line_count",1);
+        if (count > 50) throw new Problem(400,"Add at most 50 product lines.");
+        long supplier = id(data,"supplier_id");
+        long warehouse = id(data,"shop_id");
+        one(db,"SELECT id FROM IMS_SUPPLIER WHERE id=?",supplier);
+        one(db,"SELECT id FROM IMS_SHOP WHERE id=? AND active=1 AND warehouse=1",warehouse);
+        Savepoint beforePurchase = db.setSavepoint();
+        try {
+            Map<Long,String[]> combined=new TreeMap<>();
+            Map<Long,String> limitUpdates=new TreeMap<>();
+            for (int index = 0; index < count; index++) {
+                Map<String,String> line = new HashMap<>();
+                decode(field(data,"line_" + index),line);
+                if (line.containsKey("supplier_id") && id(line,"supplier_id") != supplier)
+                    throw new Problem(400,"Create a separate purchase order for each supplier.");
+                line.put("supplier_id",Long.toString(supplier));
+                try {
+                    String[] item=Products.purchaseLine(db,line).split(",",-1);
+                    long product=Long.parseLong(item[0]);
+                    mergePurchaseLine(combined,product,item);
+                    if (line.containsKey("warehouse_maximum_stock")) {
+                        admin(user);
+                        String limit=line.get("warehouse_maximum_stock");
+                        String earlier=limitUpdates.putIfAbsent(product,limit);
+                        if (earlier!=null && !earlier.equals(limit))
+                            throw new Problem(400,"Use one warehouse maximum for the same product.");
+                    }
+                } catch (Problem error) {
+                    throw new Problem(error.status,"Product " + (index + 1) + ": " + error.getMessage());
+                }
+            }
+            for (long product : combined.keySet()) Inventory.lock(db,product);
+            Inventory.lockActiveShop(db,warehouse);
+            for (var limit : limitUpdates.entrySet()) {
+                Inventory.saveLocationLimits(db,Map.of("shop_id",Long.toString(warehouse),
+                    "product_id",limit.getKey().toString(),"maximum_stock",limit.getValue()));
+            }
+            StringJoiner items=new StringJoiner("\n");
+            for (String[] item : combined.values()) items.add(String.join(",",item));
+            Map<String,String> order = new HashMap<>(data);
+            order.put("items",items.toString());
+            var result = (Map<?, ?>) create(db, user, "PURCHASE", order);
+            update(db, "UPDATE IMS_ORDERS SET purchase_request_id=? WHERE id=?", token, result.get("id"));
+            return result;
+        } catch (SQLException error) {
+            if (error.getErrorCode() != 1) throw error;
+            db.rollback(beforePurchase);
+            existing = purchaseByRequest(db,user,token);
+            if (!existing.isEmpty()) return existing.get(0);
+            throw error;
+        }
+    }
+
+    static void mergePurchaseLine(Map<Long,String[]> combined,long product,String[] item) {
+        String[] previous=combined.putIfAbsent(product,item);
+        if (previous==null) return;
+        for (int column=2;column<item.length;column++) {
+            if (!previous[column].equals(item[column]))
+                throw new Problem(400,"Repeated products must have the same prices, expiry, alarm and package size.");
+        }
+        previous[1]=new BigDecimal(previous[1]).add(new BigDecimal(item[1])).toPlainString();
+    }
+
+    private static List<Map<String,Object>> purchaseByRequest(Connection db,User user,String token) throws SQLException {
+        return rows(db,"""
+            SELECT id,total,paid,total-paid balance
+            FROM IMS_ORDERS WHERE kind='PURCHASE' AND actor_id=? AND purchase_request_id=?
+            """,user.id(),token);
+    }
 
     // Get customer filter
     static long customerFilter(User user) {
@@ -377,7 +455,7 @@ class Orders {
 
         // Get purchased products
         String productSql = """
-            SELECT product_id, quantity, unit_cost, TO_CHAR(expiry_date,'YYYY-MM-DD') expiry_date
+            SELECT product_id, quantity, unit_cost, sale_price, purchase_stock_alarm, TO_CHAR(expiry_date,'YYYY-MM-DD') expiry_date
             FROM IMS_ORDER_ITEMS
             WHERE order_id = ?
             ORDER BY product_id
@@ -393,9 +471,16 @@ class Orders {
 
             BigDecimal count = number(line, "quantity");
 
+            var alarm = line.get("purchase_stock_alarm") == null ? null : number(line, "purchase_stock_alarm");
+            Inventory.checkCapacity(db, shop, product, count, alarm, "received");
             Batches.receive(db,shop,product,count,number(line,"unit_cost"),
                     header.get("supplier_id"),order,
                     purchaseExpiry((String) line.get("expiry_date")));
+            if (line.get("sale_price") != null)
+                update(db, "UPDATE IMS_PRODUCT_BATCH SET sale_price=? WHERE purchase_order_id=? AND product_id=? AND shop_id=?",
+                    line.get("sale_price"), order, product, shop);
+            if (alarm != null)
+                update(db, "UPDATE IMS_STOCK SET stock_alarm=? WHERE shop_id=? AND product_id=?", alarm, shop, product);
         }
 
 
@@ -607,6 +692,10 @@ class Orders {
 
         // Get order products
         Map<Long, String[]> items = getItems(data, sale);
+        if (!sale) {
+            for (long product : new TreeSet<>(items.keySet())) Inventory.lock(db, product);
+            Inventory.lockActiveShop(db, shop);
+        }
 
 
         // Add products and calculate total
@@ -750,7 +839,7 @@ class Orders {
 
             String[] parts = line.strip().split(",", -1);
 
-            if (parts.length != requiredParts && (sale || parts.length != 4)) {
+            if (parts.length != requiredParts && (sale || (parts.length != 4 && parts.length != 7))) {
 
                 throw new Problem(400,
                     "Check order lines.");
@@ -845,8 +934,22 @@ class Orders {
                 VALUES (?, ?, ?, ?, ?, ?)
                 """;
 
-            Date expiry = !sale && parts.length == 4 ? purchaseExpiry(parts[3]) : null;
+            Date expiry = !sale && parts.length >= 4 ? purchaseExpiry(parts[3]) : null;
+            if (!sale) {
+                var alarm = parts.length == 7 ? Inventory.stockLimit((String) row.get("unit"), parts[5]) : null;
+                Inventory.checkCapacity(db, shop, product, count, alarm, "received");
+            }
             update(db, insertSql, order, product, count, unit, cost, expiry);
+            if (!sale && parts.length == 7) {
+                String productUnit = (String) row.get("unit");
+                var salePrice = money(Map.of("price", parts[4]), "price");
+                if (salePrice.compareTo(cost) < 0) throw new Problem(400, "Selling price must be at least purchase cost.");
+                update(db, """
+                    UPDATE IMS_ORDER_ITEMS SET sale_price=?,purchase_stock_alarm=?,units_per_package=?,item_unit=?
+                    WHERE order_id=? AND product_id=?
+                    """, salePrice, Inventory.stockLimit(productUnit, parts[5]),
+                    parts[6].isBlank() ? null : Inventory.productQuantity("kg", parts[6]), productUnit, order, product);
+            }
 
 
             // Calculate subtotal

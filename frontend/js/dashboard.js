@@ -172,6 +172,10 @@ function choices(rows, key = "name") {
     return rows.map((row) => [row.id, row[key]]);
 }
 
+function categoryPicker(placeholder = "Select a category", showIds = false) {
+    return { categoryPicker: true, placeholder, showIds };
+}
+
 function categorySelect(definition, value) {
     const field = node("select");
     const categories = new Map(options.categories.map(category => [String(category.id), category]));
@@ -215,7 +219,12 @@ function categorySelect(definition, value) {
     return field;
 }
 
-function input(key, definition) {
+function input(key, definition, value) {
+    if (definition?.categoryPicker) {
+        const field = categorySelect(definition, value);
+        field.name = key;
+        return field;
+    }
     let field;
     if (Array.isArray(definition)) {
         field = node("select");
@@ -1089,69 +1098,115 @@ function todayInKabul() {
     return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Kabul" }).format(new Date());
 }
 
-function orderLines(container, productRows, sale, lines) {
+function transactionSubmit(path) {
+    let previous;
+    let id;
+    return async (data, refresh = true) => {
+        const key = new URLSearchParams(data).toString();
+        if (key !== previous) {
+            previous = key;
+            id = crypto.randomUUID();
+        }
+        const result = await mutate(path, { ...data, request_id: id }, refresh);
+        previous = undefined;
+        return result;
+    };
+}
+
+function orderLines(container, stock, shop, lines, destination = null) {
     const area = node("div", undefined, "wide");
     area.append(node("h3", "Order products"));
+    const availableProducts = () => stock.filter(item =>
+        String(item.shop_id) === shop.value && Number(item.quantity) > 0);
     function addLine() {
         const row = node("div", undefined, "order-line");
-        const product = input("product", productRows.map(item => [item.id, item.name + " · " + (item.unit ?? "pcs") + " (#" + item.id + ")"]));
-        const quantity = input("quantity", "integer");
+        const product = input("product", []);
         product.required = true;
         product.setAttribute("aria-label", "Product");
+        const quantity = input("quantity", "integer");
         quantity.required = true;
-        quantity.min = 1;
         quantity.value = 1;
-        const quantityLabel = node("label");
-        const quantityText = document.createTextNode("");
-        quantityLabel.append(quantityText, quantity);
-        const price = input("unit_price", "money");
-        price.required = true;
-        price.placeholder = "Unit cost (AFG)";
-        price.setAttribute("aria-label", "Unit cost (AFG)");
-        const expiry = input("expiry_date", "date");
-        expiry.min = todayInKabul();
-        expiry.setAttribute("aria-label", "Expiry date (optional)");
-        const priceLabel = node("label");
-        const priceText = document.createTextNode("");
-        priceLabel.append(priceText, price);
-        price.removeAttribute("placeholder");
-        const packageSize = input("units_per_package", "money");
-        packageSize.step = "0.001";
-        packageSize.min = "0.001";
-        const packageLabel = node("label");
-        const packageText = document.createTextNode("");
-        packageLabel.append(packageText, packageSize);
-        const updateUnits = () => {
-            const unit = productRows.find(item => String(item.id) === product.value)?.unit ?? "pcs";
+        const label = node("label");
+        const caption = document.createTextNode("");
+        label.append(caption, quantity);
+        const availability = node("span");
+        availability.setAttribute("aria-live", "polite");
+        const alarm = input("stock_alarm", "integer");
+        alarm.setAttribute("aria-label", "Low Stock Alert at destination");
+        alarm.placeholder = "Low Stock Alert";
+        const selectedProduct = () => availableProducts().find(item => String(item.id) === product.value);
+        function showStock() {
+            const item = selectedProduct();
+            const unit = item?.unit ?? "pcs";
             quantityUnit(quantity, unit);
-            const caption = !sale && packageSize.value ? "Packages" : "Quantity (" + unit + ")";
-            quantityText.textContent = caption;
-            quantity.setAttribute("aria-label", caption);
-            if (!sale && packageSize.value) quantity.min = quantity.step = "1";
-            priceText.textContent = "Purchase price (AFN/" + unit + ")";
-            price.setAttribute("aria-label", priceText.textContent);
-            packageText.textContent = unit + " per package (optional)";
-            return unit;
-        };
-        product.addEventListener("change", updateUnits);
-        packageSize.addEventListener("input", updateUnits);
-        updateUnits();
-        const line = { product, quantity, price, expiry, packageSize, updateUnits };
+            caption.textContent = "Quantity (" + unit + ")";
+            const capacity = item && destination ? transferCapacity(stock,destination.value,item.id) : null;
+            quantity.max = item ? Math.min(Number(item.quantity),capacity ?? Infinity) : "";
+            availability.textContent = item ? item.quantity + " " + unit + " available"
+                + (capacity == null ? "" : " · Destination capacity: " + capacity + " " + unit) : "";
+            if (destination) {
+                quantityUnit(alarm,unit);
+                alarm.min=0;
+            }
+        }
+        function updateProducts() {
+            const selected = product.value;
+            product.replaceChildren(new Option("Select a product", ""),
+                ...availableProducts().map(item => new Option(item.name, item.id)));
+            product.value = [...product.options].some(option => option.value === selected) ? selected : "";
+            showStock();
+        }
+        const line = { product, quantity, alarm, selectedProduct, updateProducts, showStock };
+        product.addEventListener("change", showStock);
         lines.push(line);
-        row.append(product, quantityLabel);
-        if (!sale) row.append(packageLabel, priceLabel, expiry);
+        row.append(product, label, availability);
+        if (destination) row.append(alarm);
         row.append(button("Remove", () => {
             if (lines.length === 1) return;
             lines.splice(lines.indexOf(line), 1);
             row.remove();
         }));
         area.insertBefore(row, add);
+        updateProducts();
     }
     const add = button("Add line", addLine);
     area.append(add);
     addLine();
+    shop.addEventListener("change", () => lines.forEach(line => line.updateProducts()));
+    destination?.addEventListener("change", () => lines.forEach(line => line.showStock()));
     container.append(area);
 }
+
+function transferCapacity(stock,shopId,productId) {
+    const target=stock.find(item => String(item.shop_id)===String(shopId) && String(item.id)===String(productId));
+    return target?.max_quantity == null ? null : Math.max(0,roundCartQuantity(Number(target.max_quantity)-Number(target.quantity)));
+}
+
+function orderLinePayload(lines, destination = null, stock = []) {
+    const requested=new Map();
+    const data={};
+    for (const { selectedProduct,quantity,alarm } of lines) {
+        const item=selectedProduct();
+        if (!item) throw new Error("Select an available product for each line.");
+        const previous=requested.get(item.id) ?? 0;
+        if (previous && destination===null) throw new Error("Add each product once and enter its combined quantity.");
+        const count=roundCartQuantity(previous+Number(quantity.value));
+        if (count>Number(item.quantity)) throw new Error(item.name + ": only " + item.quantity + " " + item.unit + " available.");
+        const capacity=destination===null ? null : transferCapacity(stock,destination,item.id);
+        if (capacity!==null && count>capacity)
+            throw new Error(item.name + ": only " + capacity + " " + item.unit + " can be transferred to the destination.");
+        const key="alarm_" + item.id;
+        if (alarm.value!=="") {
+            if (data[key]!=null && Number(data[key])!==Number(alarm.value))
+                throw new Error(item.name + ": use one destination alarm for the combined quantity.");
+            data[key]=alarm.value;
+        }
+        requested.set(item.id,count);
+    }
+    data.items=[...requested].map(([id,count]) => id + "," + count).join("\n");
+    return data;
+}
+
 
 function setupOrderDueDate(element) {
     const { payment, due_date: dueDate } = element.elements;
@@ -1165,7 +1220,6 @@ function setupOrderDueDate(element) {
     updateDueDate();
 }
 
-// Render sales and purchases, including outstanding balances and order forms.
 async function orderTab(tab, rows, pageVersion, purchaseProductId, purchaseShopId) {
     const sale = tab === "sales";
     if (user.role !== "CUSTOMER") {
@@ -1187,7 +1241,7 @@ async function orderTab(tab, rows, pageVersion, purchaseProductId, purchaseShopI
         });
     }
     const box = card(content);
-    table(box, rows, { key: "id", open: (row) => orderDetail(tab, row.id) }, sale ? ["supplier", "received_at", "items_purchased", "due_status"] : ["customer", "discount", "items_purchased", "due_status"]);
+    table(box, sale ? rows : rows.map(orderPaymentStatus), { key: "id", open: (row) => orderDetail(tab, row.id) }, sale ? ["supplier", "received_at", "items_purchased", "due_status"] : ["customer", "discount", "items_purchased", "due_status"]);
     if (user.role === "CUSTOMER") return;
     const productRows = await request("products/list");
     const customers = sale ? await request("customers/list") : [];
@@ -1199,102 +1253,271 @@ async function orderTab(tab, rows, pageVersion, purchaseProductId, purchaseShopI
     }
     const selected = sale ? null : productRows.find(product => String(product.id) === String(purchaseProductId));
     const paymentFields = { payment: [["CASH", "Cash"], ["CREDIT", "Credit"]], due_date: "date" };
-    const fields = sale ? {
-        shop_id: choices(options.shops.filter((shop) => !shop.warehouse)),
-        customer_id: choices(customers), ...paymentFields
-    } : { supplier_id: choices(options.suppliers), shop_id: choices(options.shops), ...paymentFields };
-    const lines = [];
-    const orderForm = form(content, "New order", fields, async (data) => {
-        const items = lines.map(({ product, quantity, price, expiry, packageSize, updateUnits }) => {
-            const amount = sale ? quantity.value : basePurchaseQuantity(quantity.value, packageSize.value, updateUnits());
-            return [product.value, amount, ...(sale ? [] : [price.value, expiry.value])].join(",");
-        }).join("\n");
-        const result = await mutate(tab + "/add", { ...data, items });
-        await orderDetail(tab, result.id);
-    }, sale ? {} : { supplier_id: selected?.supplier_id, shop_id: purchaseShopId ?? warehouse?.id },
-    ["due_date"], (element) => {
-        setupOrderDueDate(element);
-        orderLines(element, productRows, sale, lines);
-    });
-    if (!sale && warehouse) {
+    if (sale) {
+        const lines = [];
+        const stock = await request("products/batch-stock");
+        if (version !== pageVersion) return;
+        const products = new Map(productRows.map(product => [String(product.id), product]));
+        const available = stock.flatMap(location => {
+            const product = products.get(String(location.product_id));
+            return product ? [{ ...product, shop_id: location.shop_id, quantity: location.sellable_quantity }] : [];
+        });
+        const submit = transactionSubmit("sales/add");
+        form(content, "New sales order", {
+            shop_id: choices(options.shops.filter(shop => Number(shop.warehouse) === 0)),
+            customer_id: choices(customers), ...paymentFields
+        }, async data => {
+            const result = await submit({ ...data, ...orderLinePayload(lines) });
+            await orderDetail("sales", result.id);
+        }, {}, ["due_date"], element => {
+            setupOrderDueDate(element);
+            orderLines(element, available, element.elements.shop_id, lines);
+        });
+        return;
+    }
+    if (!warehouse) {
+        card(content).append(node("p", "Set up a warehouse in Shops before purchasing new products."));
+        return;
+    }
+    {
+        const warehouseStock=await request("inventory/list?warehouse=1");
+        if (version!==pageVersion) return;
+        const stockByProduct=new Map(warehouseStock.map(row => [String(row.shop_id)+":"+row.product_id,row]));
         const suggestions = new Map(productRows.map(product =>
             [product.name + " (#" + product.id + ")", product]));
-        const newProduct = form(content, "Purchase a product", {
-            name: "text", category_id: choices(options.categories), supplier_id: choices(options.suppliers),
-            cost: "money", price: "money", alarm: "integer", quantity: "integer",
-            unit: [["", "Choose a unit"], ["pcs", "pcs"], ["kg", "kg"], ["L", "L"]], units_per_package: "money", expiry_date: "date",
-            ...paymentFields
-        }, async (data) => {
-            const existing = suggestions.get(data.name.trim());
-            const quantity = basePurchaseQuantity(data.quantity, data.units_per_package, existing?.unit ?? data.unit ?? "pcs");
-            let result;
-            if (existing) {
-                result = await mutate("purchase/add", {
-                    supplier_id: data.supplier_id,
-                    shop_id: warehouse.id,
-                    payment: data.payment,
-                    due_date: data.due_date,
-                    items: [existing.id, quantity, data.cost, data.expiry_date].join(",")
-                });
-            } else {
-                try {
-                    result = await mutate("purchase/add-product-with-unit", { ...data, quantity });
-                } catch (error) {
-                    if (error.status === 404 && error.message === "Unknown action.") {
-                        throw new Error("Restart START.bat and open the address it prints before saving a product with a unit.");
-                    }
-                    throw error;
-                }
-            }
-            await orderDetail("purchase", result.id);
-        }, {}, ["expiry_date", "units_per_package", "due_date"], setupOrderDueDate);
-        newProduct.id = "purchaseNewProduct";
-        newProduct.elements.expiry_date.min = todayInKabul();
-        newProduct.elements.quantity.min = 1;
-        const { name, category_id, price, alarm, cost, quantity, unit, units_per_package } = newProduct.elements;
+        const lines = [];
+        const definitions = {
+            name: "text", category_id: categoryPicker(), quantity: "integer",
+            unit: [["", "Choose a unit"], ["pcs", "pcs"], ["kg", "kg"], ["L", "L"]],
+            cost: "money", price: "money", units_per_package: "money", expiry_date: "date",
+            alarm: "integer", warehouse_maximum_stock: "integer"
+        };
+        const optional = ["expiry_date", "units_per_package", "alarm", "warehouse_maximum_stock"];
         const list = node("datalist");
         list.id = "purchase-product-suggestions";
         for (const [label, product] of suggestions) {
             list.append(new Option(product.category + " · " + product.price + " AFN", label));
         }
-        name.setAttribute("list", list.id);
-        name.autocomplete = "off";
-        units_per_package.min = units_per_package.step = "0.001";
-        const existingPrice = node("p", "", "wide");
-        newProduct.append(list, existingPrice);
-        const showProduct = () => {
-            const existing = suggestions.get(name.value.trim());
-            const baseUnit = existing ? (existing.unit ?? "pcs") : (unit.value || "pcs");
-            quantityUnit(quantity, baseUnit);
-            if (units_per_package.value) quantity.min = quantity.step = "1";
-            quantity.closest("label").firstChild.textContent = units_per_package.value ? "Packages" : "Quantity (" + baseUnit + ")";
-            cost.closest("label").firstChild.textContent = "Purchase price (AFN/" + baseUnit + ")";
-            price.closest("label").firstChild.textContent = "Sale price (AFN/" + baseUnit + ")";
-            units_per_package.closest("label").firstChild.textContent = baseUnit + " per package (optional)";
-            for (const field of [category_id, price, alarm, unit]) {
-                field.disabled = Boolean(existing);
-                field.closest("label").style.display = existing ? "none" : "";
+        let previousSubmission;
+        let requestId;
+        const newProduct = form(content, "New purchase order", {
+            supplier_id: choices(options.suppliers),
+            shop_id: choices(options.shops.filter(shop => Number(shop.warehouse) === 1)),
+            payment: paymentFields.payment, due_date: "date"
+        }, async (header) => {
+            const payload = { ...header, line_count: lines.length };
+            const requested=new Map();
+            lines.forEach(({ fields }, index) => {
+                const data = Object.fromEntries(Object.entries(fields)
+                    .filter(([, field]) => !field.disabled)
+                    .map(([key, field]) => [key, field.value]));
+                const existing = suggestions.get(data.name.trim());
+                if (existing) data.product_id = existing.id;
+                const changed=fields.warehouse_maximum_stock.dataset.changed==="1";
+                if (!changed) delete data.warehouse_maximum_stock;
+                const stock=existing && stockByProduct.get(header.shop_id+":"+existing.id);
+                const unit=existing?.unit ?? data.unit;
+                const key=existing?.id ?? data.name.trim().toLowerCase()+":"+data.category_id;
+                const item=requested.get(key) ?? {
+                    name:existing?.name ?? data.name, current:stock?.quantity ?? 0, incoming:0,
+                    maximum:stock?.max_quantity, alarm:stock?.alarm, unit, changed:false
+                };
+                item.incoming=roundCartQuantity(item.incoming+Number(basePurchaseQuantity(data.quantity,data.units_per_package,unit)));
+                if (changed) {
+                    if (item.changed && item.maximum!==data.warehouse_maximum_stock)
+                        throw new Error(item.name + ": use the same warehouse maximum for repeated products.");
+                    item.maximum=data.warehouse_maximum_stock;
+                    item.changed=true;
+                }
+                if (data.alarm) item.alarm=data.alarm;
+                requested.set(key,item);
+                payload["line_" + index] = new URLSearchParams(data).toString();
+            });
+            for (const item of requested.values()) {
+                try {
+                    validateWarehouseLimit(item.current,item.incoming,item.maximum,item.alarm,item.unit,item.changed);
+                } catch (error) {
+                    throw new Error(item.name + ": " + error.message);
+                }
             }
-            existingPrice.textContent = existing
-                ? "Current sale price: " + existing.price + " AFN/" + baseUnit
-                : "";
-            existingPrice.hidden = !existing;
-        };
-        name.addEventListener("input", showProduct);
-        unit.addEventListener("change", showProduct);
-        units_per_package.addEventListener("input", showProduct);
-        showProduct();
+            const submission = new URLSearchParams(payload).toString();
+            if (submission !== previousSubmission) {
+                previousSubmission = submission;
+                requestId = crypto.randomUUID();
+            }
+            const result = await mutate("purchase/add-product-lines", { ...payload, request_id: requestId });
+            await orderDetail("purchase", result.id);
+        }, { supplier_id: selected?.supplier_id, shop_id: warehouse.id }, ["due_date"], element => {
+            setupOrderDueDate(element);
+            const requestedShop = options.shops.find(shop => String(shop.id) === String(purchaseShopId));
+            if (requestedShop && Number(requestedShop.warehouse) !== 1) {
+                element.prepend(node("p", "Receive this order at the warehouse, then transfer stock to " + requestedShop.name + ".", "wide"));
+            }
+            element.elements.shop_id.closest("label").firstChild.textContent = "Destination Warehouse";
+            element.append(list, node("h3", "Purchase Items", "wide"));
+            const total = node("p", "", "wide");
+            total.setAttribute("aria-live", "polite");
+            const add = node("button", "Add line", "wide");
+            add.type = "button";
+
+            function addLine() {
+                const row = node("div");
+                row.style.display = "contents";
+                const fields = {};
+                for (const [key, definition] of Object.entries(definitions)) {
+                    const label = node("label", fieldLabel(key));
+                    const field = input(key, definition);
+                    field.required = !optional.includes(key);
+                    fields[key] = field;
+                    label.append(field);
+                    row.append(label);
+                }
+
+                fields.alarm.closest("label").firstChild.textContent = "Low Stock Alert";
+                const { name, category_id, price, alarm, cost, quantity, unit, units_per_package,
+                    warehouse_maximum_stock:maximum } = fields;
+                maximum.readOnly=user.role!=="ADMIN";
+                maximum.placeholder="Unlimited";
+                maximum.addEventListener("input",() => { maximum.dataset.changed="1"; });
+                const showMaximum=() => {
+                    const existing=suggestions.get(name.value.trim());
+                    const shop=element.elements.shop_id.value;
+                    const stock=existing && stockByProduct.get(shop+":"+existing.id);
+                    maximum.value=stock?.max_quantity ?? "";
+                    maximum.dataset.changed="0";
+                };
+                element.elements.shop_id.addEventListener("change",showMaximum);
+                fields.expiry_date.min = todayInKabul();
+                name.setAttribute("list", list.id);
+                name.autocomplete = "off";
+                units_per_package.min = units_per_package.step = "0.001";
+                const existingPrice = node("p", "", "wide");
+                const lossWarning = node("p", "", "wide");
+                lossWarning.setAttribute("aria-live", "polite");
+                const showLossWarning = () => {
+                    const loss = Number(cost.value) - Number(price.value);
+                    const belowCost = cost.value !== "" && price.value !== "" && loss > 0;
+                    lossWarning.hidden = !belowCost;
+                    lossWarning.textContent = belowCost
+                        ? "Loss Warning. Your selling price is lower than the purchase cost. "
+                            + "Purchase Price: " + cost.value + " AFN · Sale Price: " + price.value
+                            + " AFN · Loss per unit: " + loss.toFixed(2) + " AFN"
+                        : "";
+                    price.setCustomValidity(belowCost ? "Selling price must be at least the purchase cost." : "");
+                };
+                row.append(existingPrice, lossWarning);
+                cost.addEventListener("input", showLossWarning);
+                price.addEventListener("input", showLossWarning);
+                const showProduct = () => {
+                    const existing = suggestions.get(name.value.trim());
+                    const baseUnit = existing ? (existing.unit ?? "pcs") : (unit.value || "pcs");
+                    quantityUnit(quantity, baseUnit);
+                    quantityUnit(maximum,baseUnit);
+                    quantityUnit(alarm,baseUnit);
+                    maximum.min=alarm.min=0;
+                    if (units_per_package.value) quantity.min = quantity.step = "1";
+                    quantity.closest("label").firstChild.textContent = units_per_package.value ? "Packages" : "Quantity (" + baseUnit + ")";
+                    cost.closest("label").firstChild.textContent = "Purchase price (AFN/" + baseUnit + ")";
+                    price.closest("label").firstChild.textContent = "Sale price (AFN/" + baseUnit + ")";
+                    units_per_package.closest("label").firstChild.textContent = baseUnit + " per package (optional)";
+                    for (const field of [category_id, unit]) {
+                        field.disabled = Boolean(existing);
+                        field.closest("label").hidden = Boolean(existing);
+                    }
+
+                    existingPrice.textContent = existing ? "Suggested sale price: " + existing.price + " AFN/" + baseUnit : "";
+                    existingPrice.hidden = !existing;
+                    showLossWarning();
+                };
+                let previousProduct;
+                name.addEventListener("input", () => {
+                    const existing = suggestions.get(name.value.trim());
+                    if (existing !== previousProduct) {
+                        price.value = existing?.price ?? "";
+                        previousProduct = existing;
+                        showMaximum();
+                    }
+                    showProduct();
+                });
+                unit.addEventListener("change", showProduct);
+                units_per_package.addEventListener("input", showProduct);
+                showProduct();
+
+                const heading = node("strong", "", "wide");
+                const remove = node("button", "Remove", "wide");
+                remove.type = "button";
+                const line = { fields, heading, remove };
+                remove.addEventListener("click", () => {
+                    lines.splice(lines.indexOf(line), 1);
+                    row.remove();
+                    updateLines();
+                    updateTotal();
+                });
+                row.prepend(heading);
+                row.append(remove);
+                add.before(row);
+                lines.push(line);
+                updateLines();
+                updateTotal();
+                return name;
+            }
+
+            function updateLines() {
+                lines.forEach(({ heading, remove }, index) => {
+                    heading.textContent = "Product " + (index + 1);
+                    remove.hidden = lines.length === 1;
+                });
+                add.disabled = lines.length >= 50;
+            }
+
+            function updateTotal() {
+                const groups=new Map();
+                try {
+                    for (const { fields } of lines) {
+                        if (!fields.cost.value || !fields.quantity.value) continue;
+                        const existing=suggestions.get(fields.name.value.trim());
+                        const quantity=basePurchaseQuantity(fields.quantity.value,fields.units_per_package.value,
+                            existing?.unit ?? fields.unit.value ?? "pcs");
+                        const unitCost=Math.round(Number(fields.cost.value)*100);
+                        const product=existing?.id ?? fields.name.value.trim().toLowerCase()+":"+fields.category_id.value;
+                        const key=JSON.stringify([product,unitCost,fields.price.value,fields.expiry_date.value,
+                            fields.alarm.value,fields.units_per_package.value]);
+                        const current=groups.get(key) ?? { unitCost,quantity:0 };
+                        current.quantity=roundCartQuantity(current.quantity+Number(quantity));
+                        groups.set(key,current);
+                    }
+                } catch {
+                    total.textContent = "Enter a valid quantity and package size to calculate the total.";
+                    return;
+                }
+                const cents=[...groups.values()].reduce((sum,group)=>sum+Math.round(group.quantity*group.unitCost),0);
+                const amount = value => (value / 100).toLocaleString("en", { minimumFractionDigits: 2 }) + " AFN";
+                total.textContent = "Total: " + amount(cents) + " · Paid: " + amount(0)
+                    + " · Balance: " + amount(cents)
+                    + (element.elements.payment.value === "CASH" ? " · Cash balance recorded on receipt." : "");
+            }
+
+            element.append(add, total);
+            element.addEventListener("input", updateTotal);
+            element.addEventListener("change", updateTotal);
+            addLine();
+            const first = lines[0].fields;
+            if (selected) {
+                first.name.value = selected.name + " (#" + selected.id + ")";
+                first.cost.value = selected.cost;
+                first.name.dispatchEvent(new Event("input"));
+            }
+            add.addEventListener("click", () => addLine().focus());
+        });
+        newProduct.id = "purchaseNewProduct";
     }
     if (selected) {
-        lines[0].product.value = String(selected.id);
-        lines[0].updateUnits();
-        lines[0].price.value = selected.cost;
-        orderForm.scrollIntoView({ block: "nearest" });
-        lines[0].quantity.focus();
+        const purchaseForm = byId("purchaseNewProduct");
+        purchaseForm.scrollIntoView({ block: "nearest" });
+        purchaseForm.querySelector('[name="quantity"]').focus();
     }
 }
 
-// Provide daily, monthly and yearly report filters.
 function periods(parent) {
     const row = node("div", undefined, "toolbar");
     for (const [period, label] of [["day", "Daily"], ["month", "Monthly"], ["year", "Yearly"]]) {
@@ -1307,6 +1530,20 @@ function periods(parent) {
 }
 
 // Render staff operations, shop and supplier management, warehouse and finance views.
+function validateWarehouseLimit(current,incoming,maximum,alarm,unit,changed) {
+    if (maximum==null || maximum==="") return;
+    const limit=Number(maximum);
+    if (changed && limit<=0) throw new Error("Maximum Stock must be positive. Leave it blank for Unlimited.");
+    if (limit<Number(current))
+        throw new Error("Maximum Stock cannot be less than Current Stock (" + current + " " + unit + ").");
+    if (alarm!=null && alarm!=="" && Number(alarm)>limit)
+        throw new Error("Low Stock Alarm cannot exceed Maximum Stock.");
+    const capacity=Math.max(0,roundCartQuantity(limit-Number(current)));
+    if (Number(incoming)>capacity)
+        throw new Error("Only " + capacity + " " + unit + " can be added to this warehouse.");
+}
+
+
 async function staffTab(tab, rows, pageVersion) {
     if (tab === "shops" || tab === "suppliers") {
         table(card(content), rows, {
@@ -1504,7 +1741,7 @@ async function staffTab(tab, rows, pageVersion) {
     if (tab === "inventory") {
         card(content).append(button("Purchase a new product", async () => {
             await load("purchase");
-            byId("purchaseNewProduct")?.elements.name.focus();
+            byId("purchaseNewProduct")?.querySelector('[name="name"]')?.focus();
         }, "primary"));
         if (user.role === "ADMIN") form(content, "Add category", {
             name: "text", parent_id: [["", "Top-level category"], ...choices(options.categories)]
@@ -1707,20 +1944,38 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
             else if (tab === "supplier-returns") await supplierReturns(rows, current);
             else if (tab === "transfers") {
                 table(card(content), rows, {
+                    key: "id",
+                    open: async row => sections(openDetail("Stock transfer #" + row.id),
+                        await request("transfers/detail?id=" + row.id)),
                     buttons: row => row.status !== "PENDING" ? [] : [
                         button("Complete transfer", () => mutate("transfers/complete", { id: row.id })),
                         button("Cancel", () => mutate("transfers/cancel", { id: row.id }))
                     ]
                 });
-                const products = await request("products/list");
+                const stock = (await request("inventory/list")).map(item => ({ ...item,id:item.product_id,name:item.product }));
                 if (current !== version) return;
                 const lines = [];
+                const submit = transactionSubmit("transfers/add");
                 form(content, "New transfer", {
                     shop_id: choices(options.shops), target_shop: choices(options.shops),
-                    stock_alarm: "integer"
-                }, data => mutate("transfers/add", {
-                    ...data, items: lines.map(({ product, quantity }) => product.value + "," + quantity.value).join("\n")
-                }), {}, ["stock_alarm"], element => orderLines(element, products, true, lines));
+                    reason: "text", notes: "text"
+                }, data => submit({ ...data, ...orderLinePayload(lines,data.target_shop,stock) }),
+                {}, ["reason", "notes"], element => {
+                    const { shop_id: source, target_shop: destination } = element.elements;
+                    source.closest("label").firstChild.textContent = "Source Shop";
+                    destination.closest("label").firstChild.textContent = "Destination Shop";
+                    const updateDestinations = () => {
+                        for (const option of destination.options) option.disabled = option.value === source.value;
+                        if (source.value === destination.value)
+                            destination.value = [...destination.options].find(option => !option.disabled)?.value ?? "";
+                        destination.setCustomValidity(destination.value && source.value !== destination.value
+                            ? "" : "Choose two different locations.");
+                    };
+                    source.addEventListener("change", updateDestinations);
+                    destination.addEventListener("change", updateDestinations);
+                    updateDestinations();
+                    orderLines(element,stock,source,lines,destination);
+                });
             }
             else if (tab === "payroll") {
                 table(card(content, "Salary payments"), rows);

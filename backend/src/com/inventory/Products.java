@@ -357,6 +357,74 @@ class Products {
     }
 
     // Create a purchase order for a product
+    static String purchaseLine(Connection db, Map<String, String> data) throws SQLException {
+        BigDecimal cost = money(data,"cost");
+        BigDecimal price = money(data,"price");
+        if (price.compareTo(cost) < 0)
+            throw new Problem(400,"Selling price must be at least the purchase cost.");
+        long product;
+        if (data.containsKey("product_id")) {
+            product=id(data,"product_id");
+        } else {
+            var catalog=new HashMap<>(data);
+            catalog.remove("alarm");
+            product=purchaseProductId(db,catalog);
+        }
+        String quantity = field(data,"quantity");
+        String packageSize = data.getOrDefault("units_per_package","").trim();
+        if (!packageSize.isEmpty()) {
+            var packages = Inventory.productQuantity("pcs",quantity);
+            var size = Inventory.productQuantity("kg",packageSize);
+            quantity = packages.multiply(size).toPlainString();
+            packageSize = size.toPlainString();
+        }
+        String unit=(String)one(db,"SELECT unit FROM IMS_PRODUCT WHERE id=? AND active=1",product).get("unit");
+        var count = Inventory.productQuantity(unit,quantity);
+        String expiry = data.getOrDefault("expiry_date","").trim();
+        if (!expiry.isEmpty()) expiry = Orders.purchaseExpiry(expiry).toString();
+        BigDecimal alarmValue=Inventory.stockLimit(unit,data.get("alarm"));
+        String alarm=alarmValue==null ? "" : alarmValue.toPlainString();
+        return String.join(",",Long.toString(product),count.toPlainString(),cost.toPlainString(),
+            expiry,price.toPlainString(),alarm,packageSize);
+    }
+
+    private static long purchaseProductId(Connection db, Map<String, String> data) throws SQLException {
+        String name = field(data,"name");
+        long category = id(data,"category_id");
+        long supplier = id(data,"supplier_id");
+        String unit = field(data,"unit");
+        if (!List.of("pcs","kg","L").contains(unit))
+            throw new Problem(400,"Choose pcs, kg, or L.");
+        lockProductCatalog(db);
+        var matches = matchingProducts(db,name,category,supplier);
+        if (matches.size() > 1)
+            throw new Problem(409,"Multiple products match. Select the exact product in the purchase order.");
+        if (matches.isEmpty()) {
+            return insert(db,"""
+                INSERT INTO IMS_PRODUCT (name,category_id,supplier_id,cost,price,alarm,unit)
+                VALUES (?,?,?,?,?,?,?)
+                """,name,category,supplier,money(data,"cost"),money(data,"price"),data.getOrDefault("alarm","").isBlank() ? 0 : quantity(data,"alarm",0),unit);
+        }
+        long product = number(matches.get(0),"id").longValueExact();
+        if (!unit.equals(one(db,"SELECT unit FROM IMS_PRODUCT WHERE id=?",product).get("unit")))
+            throw new Problem(409,"This product already uses a different base unit. Select the existing product.");
+        return product;
+    }
+
+    private static void lockProductCatalog(Connection db) throws SQLException {
+        try (Statement statement = db.createStatement()) {
+            statement.execute("LOCK TABLE IMS_PRODUCT IN EXCLUSIVE MODE");
+        }
+    }
+
+    private static List<Map<String,Object>> matchingProducts(Connection db,String name,long category,long supplier)
+            throws SQLException {
+        return rows(db,"""
+            SELECT id FROM IMS_PRODUCT
+            WHERE active=1 AND LOWER(TRIM(name))=LOWER(TRIM(?)) AND category_id=? AND supplier_id=?
+            """,name,category,supplier);
+    }
+
     private static Object purchaseProduct( Connection db, User user, Map<String, String> data, long product, BigDecimal cost) throws SQLException {
         var warehouses = rows(db, """
             SELECT id

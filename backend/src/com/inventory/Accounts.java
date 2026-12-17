@@ -257,7 +257,7 @@ class Accounts {
             columns += ", monthly_salary";
         }
 
-        String sql = "SELECT " + columns + """
+        String sql = "SELECT " + columns + " " + """
              FROM IMS_ACCOUNT
              WHERE role = ?
              AND active = 1
@@ -279,7 +279,7 @@ class Accounts {
             columns += ", monthly_salary";
         }
 
-        String sql = "SELECT " + columns + """
+        String sql = "SELECT " + columns + " " + """
              FROM IMS_ACCOUNT
              WHERE id = ?
              AND role = ?

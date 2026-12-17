@@ -21,6 +21,7 @@ let activeTab;
 let version = 0;
 let options;
 const filters = { q: "", category: "", period: "day" };
+const warehouseFilters = { q: "", category: "", status: "" };
 const cart = new Map();
 
 // Create elements using textContent rather than injecting HTML.
@@ -169,6 +170,49 @@ function openDetail(title, receipt = false) {
 
 function choices(rows, key = "name") {
     return rows.map((row) => [row.id, row[key]]);
+}
+
+function categorySelect(definition, value) {
+    const field = node("select");
+    const categories = new Map(options.categories.map(category => [String(category.id), category]));
+    const children = new Map();
+    for (const category of categories.values()) {
+        const parent = category.parent_id == null ? "" : String(category.parent_id);
+        if (!children.has(parent)) children.set(parent, []);
+        children.get(parent).push(category);
+    }
+
+    const label = category => category.name + (definition.showIds ? " (#" + category.id + ")" : "");
+    const selected = categories.get(String(value));
+    const selectedId = selected ? String(selected.id) : "";
+    let parent = children.has(selectedId) && selected ? selectedId : String(selected?.parent_id ?? "");
+    function show(selection = "") {
+        const current = categories.get(parent);
+        field.replaceChildren(new Option(current ? "Choose under " + label(current) : definition.placeholder, ""));
+        if (current) {
+            field.append(new Option("‹ Back", "back"),
+                new Option("Select " + label(current), parent));
+        }
+        for (const category of children.get(parent) ?? []) {
+            const id = String(category.id);
+            const expandable = children.has(id) && id !== selection;
+            field.append(new Option(label(category) + (expandable ? " ›" : ""), expandable ? "open:" + id : id));
+        }
+        field.value = selection;
+    }
+
+    field.addEventListener("change", event => {
+        const choice = field.value;
+        if (choice !== "back" && !choice.startsWith("open:")) return;
+        event.stopImmediatePropagation();
+        parent = choice === "back" ? String(categories.get(parent)?.parent_id ?? "") : choice.slice(5);
+        show();
+        if (navigator.userActivation?.isActive) {
+            try { field.showPicker?.(); } catch { /* The native selector can be opened again. */ }
+        }
+    });
+    show(selectedId);
+    return field;
 }
 
 function input(key, definition) {
@@ -374,6 +418,11 @@ function productStockRows(records, stocks, shopId) {
     const currency = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
     return records.flatMap(product => {
         const warehouseStock = byProduct.get(String(product.id)) ?? [];
+        const hasWarehouseStock = warehouseStock.some(location =>
+            Number(location.warehouse) === 1 && Number(location.quantity) > 0);
+        const hasRetailStock = warehouseStock.some(location =>
+            Number(location.warehouse) === 0 && Number(location.quantity) > 0);
+        if (hasWarehouseStock && !hasRetailStock) return [];
         const stockLocations = warehouseStock.filter(location => Number(location.warehouse) === 0
             && (!shopId || String(location.shop_id) === String(shopId)));
         if (shopId && !stockLocations.length) return [];
@@ -615,12 +664,6 @@ function productAvailability(row) {
 // Render product summaries, catalog details, settings and customer actions.
 function products(rows, summaryRows = rows) {
     if (user.role !== "CUSTOMER") {
-        const tools = node("div", undefined, "product-list-intro");
-        tools.append(button("Add Product", async () => {
-            await load("purchase");
-            byId("purchaseNewProduct")?.elements.name.focus();
-        }, "primary"));
-        content.append(tools);
         const byUnit = new Map();
         for (const row of summaryRows) byUnit.set(row.unit, (byUnit.get(row.unit) ?? 0) + row.stock);
         const shopStock = [...byUnit].filter(([, value]) => value > 0)
@@ -1339,6 +1382,60 @@ async function staffTab(tab, rows, pageVersion) {
         }
         return;
     } else if (tab === "inventory") {
+        const productRows = await request("products/list");
+        if (version !== pageVersion) return;
+        const stockedRows = rows.filter(row => row.stock_status !== "Not stocked");
+        const categoriesByProduct = new Map(productRows.map(product => [String(product.id), product.category_id]));
+        const parentByCategory = new Map(options.categories.map(category => [String(category.id), category.parent_id]));
+        const panel = card(content);
+        const bar = node("form", undefined, "product-filters");
+        const search = input("q", "search");
+        search.value = warehouseFilters.q;
+        search.placeholder = "Search products";
+        search.setAttribute("aria-label", "Search warehouse products");
+        const submit = node("button", "Search");
+        submit.type = "submit";
+        const searchGroup = node("div", undefined, "product-search");
+        searchGroup.append(search, submit);
+        bar.append(searchGroup);
+
+        const category = categorySelect({ placeholder: "All categories" }, warehouseFilters.category);
+        category.name = "category";
+        const statuses = [...new Set(stockedRows.map(row => row.stock_status).filter(Boolean))].sort();
+        const status = input("status", [["", "All statuses"], ...statuses.map(value => [value, value])]);
+        status.value = statuses.includes(warehouseFilters.status) ? warehouseFilters.status : "";
+        warehouseFilters.status = status.value;
+        for (const [labelText, field] of [["Category", category], ["Status", status]]) {
+            const label = node("label", labelText);
+            label.append(field);
+            bar.append(label);
+            field.addEventListener("change", () => {
+                warehouseFilters[field.name] = field.value;
+                bar.requestSubmit();
+            });
+        }
+
+        const results = node("div");
+        panel.append(bar, results);
+        bar.addEventListener("submit", event => {
+            event.preventDefault();
+            warehouseFilters.q = search.value.trim();
+            renderWarehouseRows();
+        });
+
+        function matchesCategory(row, selectedCategory) {
+            if (!selectedCategory) return true;
+            let id = categoriesByProduct.get(String(row.product_id));
+            const visited = new Set();
+            while (id != null && !visited.has(String(id))) {
+                const key = String(id);
+                if (key === selectedCategory) return true;
+                visited.add(key);
+                id = parentByCategory.get(key);
+            }
+            return false;
+        }
+
         async function openWarehouseProduct(row) {
             const query = new URLSearchParams({ product_id: row.product_id, shop_id: row.shop_id });
             const batches = await request("batches/list?" + query);
@@ -1361,33 +1458,42 @@ async function staffTab(tab, rows, pageVersion) {
             edit.elements.updated_at.step = 1;
         }
 
-        table(card(content), rows.filter(row => row.stock_status !== "Not stocked"), { key: "product", open: openWarehouseProduct, buttons: (row) => {
-            const actions = [button("Edit",
-                () => openWarehouseProduct(row))];
-            if (user.role === "ADMIN" && row.stock_status !== "Not stocked") {
-                actions.push(button("Delete stock record", async () => {
-                    if (Number(row.quantity) !== 0) throw new Error("Stock quantity must be zero before deleting the warehouse record.");
-                    if (confirm("Delete the warehouse stock record for " + row.product + "?")) {
-                        try {
-                            await mutate("inventory/delete", { shop_id: row.shop_id, product_id: row.product_id });
-                        } catch (error) {
-                            if (error.status === 404 && error.message === "Unknown action.") {
-                                throw new Error("This Java server does not support warehouse deletion. Restart START.bat from the updated Inventory folder and open its printed address.");
+        function renderWarehouseRows() {
+            const query = warehouseFilters.q.toLowerCase();
+            const visible = stockedRows.filter(row =>
+                (!warehouseFilters.status || row.stock_status === warehouseFilters.status)
+                && matchesCategory(row, warehouseFilters.category)
+                && [row.product, row.product_id].some(value => String(value ?? "").toLowerCase().includes(query)));
+            results.replaceChildren();
+            table(results, visible, { key: "product", open: openWarehouseProduct, buttons: (row) => {
+                const actions = [button("Edit",
+                    () => openWarehouseProduct(row))];
+                if (user.role === "ADMIN" && row.stock_status !== "Not stocked") {
+                    actions.push(button("Delete stock record", async () => {
+                        if (Number(row.quantity) !== 0) throw new Error("Stock quantity must be zero before deleting the warehouse record.");
+                        if (confirm("Delete the warehouse stock record for " + row.product + "?")) {
+                            try {
+                                await mutate("inventory/delete", { shop_id: row.shop_id, product_id: row.product_id });
+                            } catch (error) {
+                                if (error.status === 404 && error.message === "Unknown action.") {
+                                    throw new Error("This Java server does not support warehouse deletion. Restart START.bat from the updated Inventory folder and open its printed address.");
+                                }
+                                throw error;
                             }
-                            throw error;
                         }
-                    }
-                }, "stock-delete-button"));
-            }
-            const group = node("div", undefined, "warehouse-row-actions");
-            actions.unshift(button("Add Stock", () => load("purchase", row.product_id), "add-stock-button"));
-            group.append(...actions);
-            return [group];
-        } }, ["shop_id", "shop"]);
+                    }, "stock-delete-button"));
+                }
+                const group = node("div", undefined, "warehouse-row-actions");
+                actions.unshift(button("Add Stock", () => load("purchase", row.product_id), "add-stock-button"));
+                group.append(...actions);
+                return [group];
+            } }, ["shop_id", "shop"]);
+        }
+        renderWarehouseRows();
     } else {
         table(card(content), rows);
     }
-    const productRows = await request("products/list");
+    const productRows = tab === "damage" ? await request("products/list") : [];
     if (version !== pageVersion) return;
     const base = { shop_id: choices(options.shops), product_id: choices(productRows), quantity: "integer" };
     const warehouses = choices(options.shops.filter((shop) => Number(shop.warehouse) === 1));

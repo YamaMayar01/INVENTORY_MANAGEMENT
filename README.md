@@ -17,7 +17,7 @@ IMS brings warehouse and shop operations into one system. Its main objectives ar
 | JavaScript | User interaction and API requests |
 | Oracle Database 21c XE | Relational database management |
 | JDBC (ojdbc11.jar) | Java-to-Oracle connectivity |
-| SQL and PL/SQL | Database queries, procedures, functions and triggers |
+| SQL and PL/SQL | Database queries, function, views and triggers |
 | Git and GitHub | Version control and team collaboration |
 | Visual Studio Code | Development environment |
 
@@ -118,7 +118,8 @@ INVENTORY_MANAGEMENT/
 │       ├── Expenses.java
 │       ├── Payroll.java
 │       └── Audit.java
-├── database/                 # Oracle schema and PL/SQL scripts
+├── database/
+│   └── IMS_Complete_Install.sql
 ├── lib/
 │   └── ojdbc11.jar           # Oracle JDBC driver
 ├── frontend/
@@ -146,16 +147,20 @@ Java source files use the `com.inventory` package. The launcher compiles them in
 
 ## Database Design
 
-The Oracle installation script defines the following schema objects (counts refer to explicit definitions in the complete script, excluding automatically generated indexes):
+The installed `IMS1` schema uses the following application objects, based on the database object list supplied by the project team. The SQL scripts retain only these required definitions:
 
 | Database Object | Count |
 | --- | ---: |
 | Tables | 19 |
-| Views | 41 |
-| Functions | 9 |
-| Stored procedures | 33 |
+| Views | 3 |
+| Functions | 1 |
+| Stored procedures | 0 |
 | Triggers | 26 |
-| Explicit indexes | 36 |
+| Explicitly created indexes | 36 |
+| Constraint-backed indexes in the installed schema | 21 |
+| Total indexes in the supplied object list | 57 |
+
+Oracle generates indexes for primary key and unique constraints, including `IMS_PAYROLL_MONTH_UQ`. Their names or counts can differ after a fresh installation. The Java backend implements application business operations; no stored procedures are required in the supplied installed object list.
 
 ### Relational Tables
 
@@ -183,31 +188,28 @@ The Oracle installation script defines the following schema objects (counts refe
 
 Purchase and sales orders share the `IMS_ORDERS` and `IMS_ORDER_ITEMS` tables. The schema also defines separate views for working with these order types.
 
-### Examples of Database Views
+### Database Views
 
 | View | Purpose |
 | --- | --- |
-| `V_INVENTORY` | Inventory information |
-| `V_LOW_STOCK` | Low stock alerts |
-| `V_CUSTOMER_CREDITS` | Outstanding customer balances |
-| `V_OVERDUE_CREDITS` | Overdue credit sales |
-| `V_ACTIVE_DISCOUNTS` | Active discounts |
-| `V_DAMAGED_PRODUCTS` | Damaged stock records |
-| `V_PROFIT_LOSS` | Financial performance |
-| `V_DAILY_OPERATIONS` | Daily business operations |
-| `V_TOP_5_PRODUCTS` | Best-selling products |
-| `VW_SALES_LINE_COST` | Batch-based sales line costs |
+| `IMS_PURCHASE_ORDER` | Purchase orders and their derived status |
+| `IMS_SALES_ORDER` | Sales orders and their derived status |
+| `V_DAMAGED_PRODUCTS` | Damaged stock records and associated product, location and actor information |
+
+### Database Function
+
+`F_DISCOUNT` returns the active customer discount percentage for an eligible customer on the current database date, or zero if no applicable discount exists.
 
 ### PL/SQL and Database Integrity
 
-- Functions for stock, discounts, final prices, order totals, customer debt and shop profit.
-- Stored procedures for records management, purchases, sales, payments, stock movements and transfers.
+- One PL/SQL function for active customer discounts.
+- Business operations handled by Java/JDBC rather than stored procedures.
 - Primary and foreign keys, composite keys, identity columns, unique and check constraints.
 - Self-referencing relationships for account and category hierarchies.
 - Unique indexes for active warehouse and shop name rules.
 - Stock integrity checks and request identifiers for duplicate-request protection.
 - Audit triggers to record database changes made through the application context.
-- Installation-time checks for invalid views, functions, procedures and triggers.
+- 26 triggers for validation, stock integrity, root-account protection, timestamps and auditing.
 
 ## Installation and Setup
 
@@ -232,13 +234,27 @@ cd INVENTORY_MANAGEMENT
 
 Start Oracle Database and its listener. Create or use a dedicated application schema in the `XEPDB1` pluggable database with the privileges required to create the application's database objects.
 
-The complete installation script contains the tables, indexes, views, functions, procedures, triggers and initial root administrator record.
+Connect as application schema `IMS1` in `XEPDB1`. Open `database/IMS_Complete_Install.sql` and run the complete script **once in an empty application schema**, using SQL Developer's Run Script command (F5) or SQL*Plus. The single file creates the tables and constraints, indexes, three views, function and triggers in dependency order, checks for invalid objects, and initializes the first root administrator.
 
-Run that script **once in an empty application schema**, using SQL*Plus or SQL Developer's Run Script command (F5). Use the actual filename of the complete installation script in the `database/` directory.
+If the application schema is already installed and operational, **do not rerun the installation file** or delete existing database objects. Back up the database before applying schema changes.
 
-If the application schema is already installed, do not run the complete installation script again against existing data. Back up the database before applying schema changes.
+For a fresh schema, the root administrator section prompts for the complete password hash generated using the application's `Passwords.hash()` mechanism. Do not enter a plaintext password or commit a password hash or plaintext credentials to GitHub. The account username is `admin`.
 
-The script initializes a root administrator with username `admin` and a stored password hash. Obtain the authorized initial login credentials from the project maintainer; do not publish passwords or reuse shared credentials in a deployment.
+Verify objects after installation:
+
+```sql
+SELECT object_type, COUNT(*) AS object_count
+FROM user_objects
+WHERE object_type IN ('TABLE', 'VIEW', 'FUNCTION', 'PROCEDURE', 'TRIGGER', 'INDEX')
+GROUP BY object_type
+ORDER BY object_type;
+
+SELECT object_type, object_name, status
+FROM user_objects
+WHERE status = 'INVALID';
+```
+
+The invalid-object query should return no rows in the installed application schema. The count query includes constraint-generated indexes.
 
 ### 3. Configure Database Connectivity
 

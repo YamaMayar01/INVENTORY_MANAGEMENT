@@ -30,6 +30,31 @@ class Suppliers {
             return add(db, data);
         }
 
+        if (action.equals("edit")) {
+            String name = field(data, "name").strip();
+            if (name.isEmpty() || name.length() > 120) {
+                throw new Problem(400, "Enter a supplier name of 1 to 120 characters.");
+            }
+            int changed = update(db, """
+                UPDATE IMS_SUPPLIER SET name=?, phone=?, email=?, address=? WHERE id=?
+                """, name, data.get("phone"), data.get("email"), data.get("address"), id(data, "id"));
+            if (changed != 1) throw new Problem(404, "Supplier not found.");
+            return ok();
+        }
+
+        if (action.equals("delete")) {
+            try {
+                if (update(db, "DELETE FROM IMS_SUPPLIER WHERE id=?", id(data, "id")) != 1) {
+                    throw new Problem(404, "Supplier not found.");
+                }
+            } catch (SQLException error) {
+                if (error.getErrorCode() == 2292)
+                    throw new Problem(409, "This supplier is linked to inventory or orders and cannot be deleted.");
+                throw error;
+            }
+            return ok();
+        }
+
         return unknown();
     }
 

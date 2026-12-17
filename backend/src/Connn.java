@@ -8,7 +8,8 @@ public class Connn {
 
         String url = "jdbc:oracle:thin:@//localhost:1521/xepdb1";
 
-        String username = "inventory_user7";
+        String username = System.getenv("INVENTORY_DB_USER");
+        if (username == null || username.isBlank()) username = "IMS1";
 
         String password = System.getenv("INVENTORY_DB_PASSWORD");
 

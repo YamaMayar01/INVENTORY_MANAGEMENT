@@ -222,10 +222,17 @@ class Products {
 
     // Add a category or subcategory
     static Object category(Connection db, Map<String, String> data) throws SQLException {
-        String name = field(data, "name");
+        String name = field(data, "name").strip();
         Long parent = null;
         if (!data.getOrDefault("parent_id", "").isBlank())
             parent = id(data, "parent_id");
+        if (name.isEmpty()) throw new Problem(400, "Enter a category name.");
+        try (var statement = db.createStatement()) {
+            statement.execute("LOCK TABLE IMS_CATEGORY IN SHARE ROW EXCLUSIVE MODE");
+        }
+        if (!rows(db, "SELECT id FROM IMS_CATEGORY WHERE LOWER(TRIM(name)) = LOWER(?)", name).isEmpty()) {
+            throw new Problem(409, "A category with this name already exists.");
+        }
         update(db, """
             INSERT INTO IMS_CATEGORY (name, parent_id)
             VALUES (?, ?)

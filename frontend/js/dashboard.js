@@ -342,7 +342,11 @@ function productFilters(parent) {
     const searchButton = node("button", "Search");
     searchButton.type = "submit";
     const searchGroup = node("div", undefined, "product-search");
-    searchGroup.append(query, searchButton);
+    const clear = button("Clear filters", () => {
+        Object.assign(filters, { q: "", category: "", shop: "", stockStatus: "" });
+        load("products");
+    });
+    searchGroup.append(query, searchButton, clear);
     bar.append(searchGroup);
     addFilter("category", "Category", [["", "All categories"], ...categories]);
     addFilter("shop", "Shop", [["", "All shops"],
@@ -353,14 +357,14 @@ function productFilters(parent) {
     ]);
     bar.addEventListener("submit", event => {
         event.preventDefault();
-        Object.assign(filters, Object.fromEntries(new FormData(bar)));
+        Object.assign(filters, Object.fromEntries(new FormData(bar)), { q: query.value.trim() });
         load("products");
     });
     parent.append(bar);
 }
 
 // Combine product and location stock records without changing stock rules.
-function productStockRows(records, stocks, shopId, includeWarehouse = false) {
+function productStockRows(records, stocks, shopId) {
     const byProduct = new Map();
     for (const stock of stocks) {
         const id = String(stock.product_id);
@@ -370,12 +374,7 @@ function productStockRows(records, stocks, shopId, includeWarehouse = false) {
     const currency = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
     return records.flatMap(product => {
         const warehouseStock = byProduct.get(String(product.id)) ?? [];
-        const hasWarehouseStock = warehouseStock.some(location =>
-            Number(location.warehouse) === 1 && Number(location.quantity) > 0);
-        const hasRetailStock = warehouseStock.some(location =>
-            Number(location.warehouse) === 0 && Number(location.quantity) > 0);
-        if (!includeWarehouse && hasWarehouseStock && !hasRetailStock) return [];
-        const stockLocations = warehouseStock.filter(location => (includeWarehouse || Number(location.warehouse) === 0)
+        const stockLocations = warehouseStock.filter(location => Number(location.warehouse) === 0
             && (!shopId || String(location.shop_id) === String(shopId)));
         if (shopId && !stockLocations.length) return [];
         const inventoryQuantity = stockLocations.reduce((sum, location) => sum + Number(location.quantity), 0);
@@ -981,6 +980,17 @@ async function orderDetail(tab, id) {
     sections(body, { order: receiptOrder, products });
     const paymentSection = card(body, "Payments");
     table(paymentSection, payments);
+    if (sale && user.role === "ADMIN" && order.payment === "CREDIT"
+        && order.status !== "CANCELLED" && Number(order.balance) > 0) {
+        form(paymentSection, "Edit due date", { due_date: "date" }, async (data) => {
+            await mutate("sales/edit-due-date", { id, ...data }, false);
+            await load(tab);
+            await orderDetail(tab, id);
+            byId("dialogStatus").textContent = "Due date updated.";
+        }, order, [], (element) => {
+            element.elements.due_date.min = todayInKabul();
+        }).parentElement.classList.add("no-print");
+    }
     const canRecordPayment = Number(order.balance) > 0 && (sale
         ? order.status !== "CANCELLED"
         : order.status === "RECEIVED" && order.payment === "CREDIT");
@@ -1262,6 +1272,14 @@ async function staffTab(tab, rows, pageVersion) {
                     if (confirm("Delete " + row.name + " (#" + row.id + ") from active locations?"))
                         await mutate("shops/delete", { id: row.id });
                 })
+            ] : tab === "suppliers" && user.role === "ADMIN" ? row => [
+                button("Edit", () => form(openDetail(row.name), "Edit supplier", {
+                    name: "text", phone: "tel", email: "email", address: "text"
+                }, data => mutate("suppliers/edit", { ...data, id: row.id }), row, ["phone", "email", "address"])),
+                button("Delete", async () => {
+                    if (confirm("Delete supplier " + row.name + " (#" + row.id + ")?"))
+                        await mutate("suppliers/delete", { id: row.id });
+                })
             ] : undefined,
             key: "name", open: async (row) => {
                 const result = await request(tab + "/detail?id=" + row.id);
@@ -1319,6 +1337,7 @@ async function staffTab(tab, rows, pageVersion) {
             if (title === "activity") activityTable(section, entries);
             else table(section, entries);
         }
+        return;
     } else if (tab === "inventory") {
         async function openWarehouseProduct(row) {
             const query = new URLSearchParams({ product_id: row.product_id, shop_id: row.shop_id });
@@ -1372,9 +1391,6 @@ async function staffTab(tab, rows, pageVersion) {
     if (version !== pageVersion) return;
     const base = { shop_id: choices(options.shops), product_id: choices(productRows), quantity: "integer" };
     const warehouses = choices(options.shops.filter((shop) => Number(shop.warehouse) === 1));
-    const retailShops = options.shops.filter((shop) => Number(shop.warehouse) === 0
-        && !warehouses.some(([id]) => String(id) === String(shop.id)))
-        .map((shop) => [shop.id, shop.name + " (#" + shop.id + ")"]);
     if (tab === "inventory" && warehouses.length === 0) {
         card(content).append(node("p", "Set up a warehouse in Shops before receiving or transferring stock."));
         return;
@@ -1419,27 +1435,6 @@ async function staffTab(tab, rows, pageVersion) {
         }
         element.addEventListener("change", stockHint);
         stockHint();
-    }
-    if (tab === "operations" && warehouses.length && retailShops.length) {
-        const warehouseStock = await request("inventory/list?warehouse=1");
-        if (version !== pageVersion) return;
-        const availableProducts = warehouseStock.filter(stock => Number(stock.quantity) > 0)
-            .map(stock => [stock.product_id, stock.product + " (" + stock.quantity + " available)"]);
-        if (!availableProducts.length) return;
-        const transfer = form(content, "Send Stock from Warehouse", {
-            ...base, product_id: availableProducts, shop_id: warehouses, target_shop: retailShops
-        },
-            async (data) => {
-                if (data.shop_id === data.target_shop) throw new Error("Choose a different retail shop.");
-                await mutate("operations/transfer", data);
-                await load("transfers");
-            });
-        const updateUnit = () => {
-            const product = productRows.find(row => String(row.id) === transfer.elements.product_id.value);
-            quantityUnit(transfer.elements.quantity, product?.unit);
-        };
-        transfer.elements.product_id.addEventListener("change", updateUnit);
-        updateUnit();
     }
 }
 
@@ -1508,17 +1503,6 @@ function profitDashboard(report) {
         ["Sales Orders", transactions.sales_count], ["Purchase Orders", transactions.purchase_count],
         ["Expenses", transactions.expense_count], ["Damaged Items", transactions.damaged_count]
     ]);
-}
-
-function unalertedStockLocations(locations, alerts) {
-    const key = entry => entry.product_id + "/" + entry.shop_id;
-    const alerted = new Set(alerts.map(key));
-    return locations.filter(location => Number(location.quantity) > 0 && !alerted.has(key(location)));
-}
-
-function notSellableLocations(locations, alerts) {
-    return unalertedStockLocations(locations, alerts)
-        .filter(location => Number(location.sellable_quantity) === 0);
 }
 
 // Load today's overview and ignore outdated responses after navigation.
@@ -1595,12 +1579,10 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
             if (tab === "products" && user.role === "CUSTOMER" && filters.shop) query.set("shop_id", filters.shop);
             const isStaff = user.role !== "CUSTOMER";
             const staffProductView = tab === "products" && isStaff;
-            const [records, settings, stocks, notices] = await Promise.all([
+            const [records, settings, stocks] = await Promise.all([
                 request(tab + "/list?" + query),
                 isStaff || tab === "products" ? request("products/options") : null,
-                staffProductView ? request("products/batch-stock") : null,
-                staffProductView && filters.stockStatus === "Not sellable"
-                    ? request("notifications/list?overview=1") : null
+                staffProductView ? request("products/batch-stock") : null
             ]);
             if (current !== version) return;
             const rows = ["sales", "purchase"].includes(tab) ? records.map(orderPaymentStatus) : records;
@@ -1610,17 +1592,7 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
                 throw new Error("This server is running an older backend. Close the old START.bat window, start the updated project, and open the address printed in that window.");
             }
             if (tab === "products") {
-                if (notices) {
-                    const byId = new Map(rows.map(row => [String(row.id), row]));
-                    const locations = notSellableLocations(stocks, notices.low_stock)
-                        .filter(location => !filters.shop || String(location.shop_id) === String(filters.shop));
-                    products(locations.flatMap(location => {
-                        const product = byId.get(String(location.product_id));
-                        return product ? productStockRows([product], stocks, location.shop_id, true) : [];
-                    }), productStockRows(rows, stocks, filters.shop));
-                } else {
-                    products(stocks ? productStockRows(rows, stocks, filters.shop) : rows);
-                }
+                products(stocks ? productStockRows(rows, stocks, filters.shop) : rows);
             }
             else if (["customers", "employees", "admins"].includes(tab)) await accounts(tab, rows);
             else if (tab === "notifications") sections(content, rows);

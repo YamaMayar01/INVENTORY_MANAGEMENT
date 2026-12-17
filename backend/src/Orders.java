@@ -109,6 +109,24 @@ class Orders {
             return receive(db, user, data);
         }
 
+        if (kind.equals("SALE") && action.equals("edit-due-date")) {
+            admin(user);
+            long order = id(data, "id");
+            Date due = parseReviewDate(data.get("due_date"), "Due date");
+            if (due.toLocalDate().isBefore(LocalDate.now(java.time.ZoneId.of("Asia/Kabul")))) {
+                throw new Problem(400, "Due date cannot be in the past.");
+            }
+            int changed = update(db, """
+                UPDATE IMS_ORDERS SET due_date=?
+                WHERE id=? AND kind='SALE' AND payment='CREDIT'
+                  AND cancelled_at IS NULL AND total>paid
+                """, due, order);
+            if (changed != 1) {
+                throw new Problem(409, "Only credit sales with an outstanding balance can be rescheduled.");
+            }
+            return ok();
+        }
+
         if (action.equals("pay")) {
             return pay(db, user, kind, data);
         }

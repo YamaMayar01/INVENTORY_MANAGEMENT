@@ -87,9 +87,6 @@ The main application source files are organized as follows:
 
 ```text
 INVENTORY_MANAGEMENT/
-├── .vscode/
-│   ├── settings.json        # Java source, output and JDBC library settings
-│   └── tasks.json           # Run IMS build task
 ├── backend/
 │   ├── src/
 │   │   └── com/

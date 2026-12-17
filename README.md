@@ -88,38 +88,49 @@ The main application source files are organized as follows:
 ```text
 INVENTORY_MANAGEMENT/
 ├── .vscode/
-│   ├── settings.json
-│   └── tasks.json
+│   ├── settings.json        # Java source, output and JDBC library settings
+│   └── tasks.json           # Run IMS build task
 ├── backend/
-│   └── src/
-│       ├── Connn.java
-│       ├── Server.java
-│       ├── Passwords.java
-│       ├── Accounts.java
-│       ├── Admins.java
-│       ├── Employees.java
-│       ├── Customers.java
-│       ├── Products.java
-│       ├── Batches.java
-│       ├── Inventory.java
-│       ├── Shops.java
-│       ├── Suppliers.java
-│       ├── Orders.java
-│       ├── PurchaseOrders.java
-│       ├── SalesOrders.java
-│       ├── Transfers.java
-│       ├── SaleReturns.java
-│       ├── SupplierReturns.java
-│       ├── DamagedProducts.java
-│       ├── Discounts.java
-│       ├── Notifications.java
-│       ├── DailyOperations.java
-│       ├── Profit.java
-│       ├── Expenses.java
-│       ├── Payroll.java
-│       └── Audit.java
+│   ├── src/
+│   │   └── com/
+│   │       └── inventory/
+│   │           ├── Connn.java
+│   │           ├── Server.java
+│   │           ├── Passwords.java
+│   │           ├── Accounts.java
+│   │           ├── Admins.java
+│   │           ├── Employees.java
+│   │           ├── Customers.java
+│   │           ├── Products.java
+│   │           ├── Batches.java
+│   │           ├── Inventory.java
+│   │           ├── Shops.java
+│   │           ├── Suppliers.java
+│   │           ├── Orders.java
+│   │           ├── PurchaseOrders.java
+│   │           ├── SalesOrders.java
+│   │           ├── Transfers.java
+│   │           ├── SaleReturns.java
+│   │           ├── SupplierReturns.java
+│   │           ├── DamagedProducts.java
+│   │           ├── Discounts.java
+│   │           ├── Notifications.java
+│   │           ├── DailyOperations.java
+│   │           ├── Profit.java
+│   │           ├── Expenses.java
+│   │           ├── Payroll.java
+│   │           └── Audit.java
+│   └── classes/             # Generated output; not committed
+│       └── com/
+│           └── inventory/   # Compiled .class files
 ├── database/
-│   └── IMS_Complete_Install.sql
+│   ├── IMS_Complete_Install.sql
+│   ├── IMS_Functions.sql
+│   ├── IMS_Indexes.sql
+│   ├── IMS_Root_Admin.sql
+│   ├── IMS_Tables.sql
+│   ├── IMS_Triggers.sql
+│   └── IMS_Views.sql
 ├── lib/
 │   └── ojdbc11.jar           # Oracle JDBC driver
 ├── frontend/
@@ -138,12 +149,14 @@ INVENTORY_MANAGEMENT/
 │   ├── customer.html
 │   └── dashboard.html
 ├── docs/
+│   └── IMS_SRS_Final.docx    # Software Requirements Specification
 ├── run.ps1                   # PowerShell launcher
+├── START.bat                 # Windows startup file
 ├── .gitignore
 └── README.md
 ```
 
-Java source files use the `com.inventory` package. The launcher compiles them into `backend/classes/com/inventory/`. Generated classes are not source files.
+All Java sources declare `package com.inventory;` and reside in `backend/src/com/inventory/`. The Java source root is `backend/src`, not the package folder. The launcher discovers sources recursively and compiles them into `backend/classes/com/inventory/`. Generated classes are not source files and should be excluded from version control.
 
 ## Database Design
 
@@ -215,7 +228,7 @@ Purchase and sales orders share the `IMS_ORDERS` and `IMS_ORDER_ITEMS` tables. T
 
 ### Requirements
 
-- JDK 17 or newer compatible with the project, with `java` and `javac` available on PATH
+- JDK 17 or newer compatible with the project, available via `JAVA_HOME`, PATH or the launcher's `-JdkBin` parameter
 - Oracle Database 21c XE (service: `XEPDB1`)
 - Oracle JDBC driver at `lib/ojdbc11.jar`
 - Git
@@ -235,6 +248,8 @@ cd INVENTORY_MANAGEMENT
 Start Oracle Database and its listener. Create or use a dedicated application schema in the `XEPDB1` pluggable database with the privileges required to create the application's database objects.
 
 Connect as application schema `IMS1` in `XEPDB1`. Open `database/IMS_Complete_Install.sql` and run the complete script **once in an empty application schema**, using SQL Developer's Run Script command (F5) or SQL*Plus. The single file creates the tables and constraints, indexes, three views, function and triggers in dependency order, checks for invalid objects, and initializes the first root administrator.
+
+The separate SQL files in `database/` are retained for study and modular installation. To install from separate files instead, use Tables → Indexes → Views → Functions → Triggers → Root Admin. Use only one installation method; do not run the combined and separate scripts in the same schema.
 
 If the application schema is already installed and operational, **do not rerun the installation file** or delete existing database objects. Back up the database before applying schema changes.
 
@@ -258,22 +273,22 @@ The invalid-object query should return no rows in the installed application sche
 
 ### 3. Configure Database Connectivity
 
-The connection is configured in `backend/src/Connn.java`.
+The connection is configured in `backend/src/com/inventory/Connn.java`.
 
 | Setting | Project default |
 | --- | --- |
 | JDBC URL | `jdbc:oracle:thin:@//localhost:1521/xepdb1` |
-| Database username | `IMS1` |
+| Database username | `IMS1` (override with `INVENTORY_DB_USER`) |
 | JDBC driver | `lib/ojdbc11.jar` |
 | Database password | `INVENTORY_DB_PASSWORD` environment variable |
 
-Update the JDBC URL or database username if your local Oracle environment differs. The Oracle database password is not the same as the application administrator password.
+Update the JDBC URL or set the `INVENTORY_DB_USER` environment variable if your local Oracle environment differs. The Oracle database password is not the same as the application administrator password.
 
 The project uses the local `lib/ojdbc11.jar` file. If it is not included in your checkout, obtain the Oracle JDBC driver from Oracle and place it in the `lib/` directory. No machine-specific Oracle installation path is required.
 
 ### 4. Run the Application
 
-The PowerShell launcher (`run.ps1`) uses the project-local JDBC driver, compiles Java source files into `backend/classes/`, prompts for the Oracle schema password when necessary, checks the database connection and starts the Java HTTP server.
+The PowerShell launcher (`run.ps1`) uses the project-local JDBC driver, discovers Java source files recursively under `backend/src`, compiles them into `backend/classes/`, prompts for the Oracle schema password when necessary, checks the database connection and starts the Java HTTP server.
 
 #### Option A: Visual Studio Code
 
@@ -282,7 +297,7 @@ The PowerShell launcher (`run.ps1`) uses the project-local JDBC driver, compiles
 3. Enter the Oracle password for `IMS1` when prompted.
 4. Open the local URL displayed by the server if the browser does not open automatically.
 
-The task configuration in `.vscode/tasks.json` launches `run.ps1`. The Java settings in `.vscode/settings.json` define the source directory, compiled output directory and local JDBC library.
+The task configuration in `.vscode/tasks.json` uses a `process` task to invoke `powershell.exe` and run `run.ps1` from the repository root. This supports project directory names containing spaces. The Java settings in `.vscode/settings.json` define the source root (`backend/src`), compiled output directory (`backend/classes`) and local JDBC library (`lib/**/*.jar`). If VS Code displays an old package-path error after rearranging sources, run **Java: Clean Java Language Server Workspace** from the Command Palette and restart the language server.
 
 #### Option B: PowerShell
 
@@ -311,13 +326,17 @@ To start without automatically opening a browser:
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -NoBrowser
 ```
 
-If the JDK is not on PATH, pass its `bin` directory using `-JdkBin`.
+The launcher first uses an explicitly supplied `-JdkBin`, then a valid `JAVA_HOME`, and otherwise locates `javac.exe` on PATH. Both `java.exe` and `javac.exe` are resolved from the same JDK directory.
 
 Keep the server terminal open while using the system. Press Ctrl+C to stop it. If you set the database password environment variable yourself, remove it from the current shell when finished:
 
 ```powershell
 Remove-Item Env:INVENTORY_DB_PASSWORD -ErrorAction SilentlyContinue
 ```
+
+### Documentation
+
+The [Software Requirements Specification (SRS)](docs/IMS_SRS_Final.docx) describes the system requirements, architecture, database relationships and business workflows. For the current installed database object counts, refer to the Database Design section of this README.
 
 ### 5. Use the System
 

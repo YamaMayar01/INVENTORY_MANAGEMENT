@@ -12,56 +12,40 @@ Push-Location $PSScriptRoot
 
 try {
 
-    # Check JDBC driver
-    if (!(Test-Path -LiteralPath $JdbcJar -PathType Leaf)) {
-        throw 'JDBC driver not found.'
+    # Check JDBC Driver
+    if (!(Test-Path $JdbcJar -PathType Leaf)) {
+        throw 'JDBC Driver not found in lib folder.'
     }
 
-    $JdbcJar = (Resolve-Path -LiteralPath $JdbcJar).Path
+    # Find Java and Java Compiler
+    if ($JdkBin) {
 
-    # Find JDK
-    if (!$JdkBin) {
+        $java = Join-Path $JdkBin 'java.exe'
+        $javac = Join-Path $JdkBin 'javac.exe'
 
-        if ($env:JAVA_HOME -and
-            (Test-Path (Join-Path $env:JAVA_HOME 'bin\javac.exe'))) {
+    } else {
 
-            $JdkBin = Join-Path $env:JAVA_HOME 'bin'
-
-        } else {
-
-            $JdkBin = Split-Path (
-                Get-Command javac.exe -ErrorAction Stop
-            ).Source
-        }
+        $java = (Get-Command java.exe -ErrorAction Stop).Source
+        $javac = (Get-Command javac.exe -ErrorAction Stop).Source
     }
 
-    $java = Join-Path $JdkBin 'java.exe'
+    # Find Java source files
+    $source = Join-Path $PSScriptRoot 'backend/src/com/inventory'
 
-    $javac = Join-Path $JdkBin 'javac.exe'
-
-    if (!(Test-Path $java) -or !(Test-Path $javac)) {
-        throw 'Java JDK not found.'
-    }
-
-    # Java source and output directories
-    $source = Join-Path $PSScriptRoot 'backend/src'
-
-    $classPath = Join-Path $PSScriptRoot 'backend/classes'
-
-    # Find all Java source files
-    $files = Get-ChildItem -LiteralPath $source `
-        -Filter '*.java' -Recurse -File
+    $files = Get-ChildItem $source -Filter '*.java' -Recurse
 
     if (!$files) {
         throw 'Java source files not found.'
     }
 
-    # Create output directory
-    New-Item -ItemType Directory `
-        -Path $classPath -Force | Out-Null
+    # Create compiled classes folder
+    $classPath = Join-Path $PSScriptRoot 'backend/classes'
 
-    # Compile all Java classes
-    Write-Host 'Compiling Java files...' -ForegroundColor Cyan
+    New-Item -ItemType Directory -Path $classPath -Force |
+        Out-Null
+
+    # Compile Java files
+    Write-Host 'Compiling Java files...'
 
     & $javac -encoding UTF-8 `
         -cp "$JdbcJar" `
@@ -72,28 +56,22 @@ try {
         throw 'Java compilation failed.'
     }
 
-    Write-Host 'Compilation successful.' -ForegroundColor Green
-
-    # Oracle username
-    $dbUser = $env:INVENTORY_DB_USER
-
-    if ([string]::IsNullOrWhiteSpace($dbUser)) {
-        $dbUser = 'IMS1'
-    }
+    Write-Host 'Compilation successful.'
 
     # Get Oracle password
     if (!$env:INVENTORY_DB_PASSWORD) {
 
-        $secret = Read-Host "Enter Oracle password for $dbUser" `
+        $secret = Read-Host 'Enter Oracle password for IMS1' `
             -AsSecureString
 
         if (!$secret.Length) {
             throw 'Oracle password is required.'
         }
 
-        $credential = [System.Management.Automation.PSCredential]::new(
-            $dbUser, $secret
-        )
+        $credential = New-Object `
+            System.Management.Automation.PSCredential(
+                'IMS1', $secret
+            )
 
         $env:INVENTORY_DB_PASSWORD =
             $credential.GetNetworkCredential().Password
@@ -101,7 +79,7 @@ try {
         $clearPassword = $true
     }
 
-    # JVM options
+    # Java options
     $javaOptions = @(
         '-Doracle.net.CONNECT_TIMEOUT=3000',
         '-Doracle.jdbc.ReadTimeout=10000',
@@ -109,23 +87,20 @@ try {
         "$classPath;$JdbcJar"
     )
 
-    # Test Oracle database connection
-    Write-Host 'Checking database connection...' -ForegroundColor Cyan
-
+    # Test database connection
     & $java @javaOptions com.inventory.Connn
 
     if ($LASTEXITCODE -ne 0) {
         throw 'Oracle connection failed.'
     }
 
-    # Connection test only
+    # Only check connection
     if ($CheckConnection) {
         return
     }
 
-    # Start application server
-    Write-Host 'Starting Inventory Management System...' `
-        -ForegroundColor Green
+    # Start server
+    Write-Host 'Starting Inventory Management System...'
 
     if ($NoBrowser) {
 
@@ -142,7 +117,7 @@ try {
 
 } finally {
 
-    # Remove password from environment
+    # Remove temporary password
     if ($clearPassword) {
 
         Remove-Item Env:\INVENTORY_DB_PASSWORD `

@@ -58,6 +58,7 @@ label > * { width: 100%; min-width: 0; }
 .wide { grid-column: 1 / -1; }
 .order-line { display: flex; flex-wrap: wrap; gap: 9px; margin: 8px 0; }
 .order-line input { width: 125px; }
+.order-line input.order-product-search { width: 260px; max-width: 100%; }
 dialog { width: min(980px,95vw); max-height: 85vh; border: 1px solid var(--line); background: #fff; color: #111; border-radius: 4px; }
 dialog::backdrop { background: #0003; }
 dialog .actions { justify-content: flex-end; margin-bottom: 18px; }
@@ -283,3 +284,39 @@ nav button:hover, .sidebar-group summary:hover, button:hover { text-decoration: 
 @media (max-width: 650px) {
     .sidebar { border-inline-end: 0; border-bottom: 1px solid var(--line); }
 }
+
+/* Keep the identifying product and row controls in reach on wide warehouse tables. */
+.warehouse-inventory-table table { width: max-content; min-width: 100%; font-size: 12px; }
+.warehouse-inventory-table th,
+.warehouse-inventory-table td { padding: 8px 7px; }
+.warehouse-inventory-table th:nth-child(2),
+.warehouse-inventory-table td:nth-child(2),
+.warehouse-inventory-table th:last-child,
+.warehouse-inventory-table td:last-child {
+    position: sticky;
+    z-index: 1;
+    background: #fff;
+}
+.warehouse-inventory-table th:nth-child(2),
+.warehouse-inventory-table td:nth-child(2) {
+    left: 0;
+    min-width: 8rem;
+    max-width: 11rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    box-shadow: 1px 0 var(--line);
+}
+.warehouse-inventory-table th:last-child,
+.warehouse-inventory-table td:last-child {
+    right: 0;
+    box-shadow: -1px 0 var(--line);
+}
+.warehouse-inventory-table .warehouse-row-actions { gap: 4px; flex-wrap: wrap; max-width: 12rem; }
+.warehouse-inventory-table .warehouse-row-actions button { padding: 5px 7px; font-size: 12px; }
+@media (max-width: 600px) {
+    .warehouse-inventory-table th:nth-child(2),
+    .warehouse-inventory-table td:nth-child(2) { min-width: 6rem; max-width: 7rem; }
+    .warehouse-inventory-table .warehouse-row-actions { display: grid; max-width: 6rem; }
+    .warehouse-inventory-table .warehouse-row-actions button { white-space: normal; }
+}
+

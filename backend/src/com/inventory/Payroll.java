@@ -56,6 +56,8 @@ class Payroll {
         }
         var today = LocalDate.now(ZoneId.of("Asia/Kabul"));
         if (paidOn.isAfter(today)) throw new Problem(400, "The payment date cannot be in the future.");
+        if (month.isAfter(YearMonth.from(paidOn)))
+            throw new Problem(400,"Salary month cannot be later than the payment month.");
 
         var eligible = rows(db, """
             SELECT name, monthly_salary FROM IMS_ACCOUNT

@@ -9,6 +9,28 @@ import static com.inventory.Server.*;
 
 class Shops {
 
+    private static final String SALE_ACTIVITY = """
+        WITH sale_lines AS (
+            SELECT o.id order_id,o.shop_id,l.product_id,l.quantity,
+                   COALESCE(l.fifo_total,ROUND(l.quantity*l.unit_price,2)) gross,
+                   COALESCE((SELECT SUM(b.quantity*b.unit_cost) FROM IMS_SALES_BATCH b
+                     WHERE b.order_id=l.order_id AND b.product_id=l.product_id),l.quantity*l.unit_cost) cost
+            FROM IMS_ORDERS o JOIN IMS_ORDER_ITEMS l ON l.order_id=o.id
+            WHERE o.kind='SALE' AND o.received_at IS NOT NULL AND o.cancelled_at IS NULL AND o.pooled_sale IS NULL
+            UNION ALL
+            SELECT o.id,lot.shop_id,a.product_id,SUM(a.quantity),
+                   ROUND(SUM(a.quantity)*a.sale_price,2),SUM(a.quantity*a.unit_cost)
+            FROM IMS_ORDERS o JOIN IMS_SALES_BATCH a ON a.order_id=o.id
+            JOIN IMS_PRODUCT_BATCH lot ON lot.id=a.batch_id
+            WHERE o.kind='SALE' AND o.received_at IS NOT NULL AND o.cancelled_at IS NULL AND o.pooled_sale=1
+            GROUP BY o.id,lot.shop_id,a.product_id,a.sale_price
+        ), sale_activity AS (
+            SELECT l.*,SUM(l.gross) OVER (PARTITION BY l.order_id) order_gross
+            FROM sale_lines l
+        )
+        """;
+
+
     // Main method
     static Object run(Connection db, User user,
                       String action, Map<String, String> data)
@@ -48,7 +70,7 @@ class Shops {
     static Object list(Connection db)
                        throws SQLException {
 
-        String sql = """
+        String sql = SALE_ACTIVITY + """
             SELECT h.id,
                    h.name,
                    h.address,
@@ -58,42 +80,11 @@ class Shops {
                        ELSE 'Shop'
                    END location_type,
 
-                   NVL((
-                       SELECT SUM(total)
-                       FROM IMS_ORDERS
-                       WHERE kind = 'SALE' AND received_at IS NOT NULL
-                       AND shop_id = h.id
-                   ), 0) revenue,
-
-                   NVL((
-                       SELECT SUM(l.quantity)
-                       FROM IMS_ORDER_ITEMS l
-                       JOIN IMS_ORDERS o
-                           ON o.id = l.order_id
-                       WHERE o.shop_id = h.id
-                       AND o.kind = 'SALE' AND o.received_at IS NOT NULL
-                   ), 0) units_sold,
-
-                   NVL((
-                       SELECT SUM(total)
-                       FROM IMS_ORDERS
-                       WHERE kind = 'SALE' AND received_at IS NOT NULL
-                       AND shop_id = h.id
-                   ), 0)
+                   NVL(activity.revenue,0) revenue,
+                   NVL(activity.units,0) units_sold,
+                   NVL(activity.revenue,0) - NVL(activity.cost,0)
 
                    -
-
-                   NVL((
-                       SELECT SUM(COALESCE((SELECT SUM(b.quantity*b.unit_cost) FROM IMS_SALES_BATCH b WHERE b.order_id=l.order_id AND b.product_id=l.product_id),l.quantity*l.unit_cost))
-                       FROM IMS_ORDER_ITEMS l
-                       JOIN IMS_ORDERS o
-                           ON o.id = l.order_id
-                       WHERE o.shop_id = h.id
-                       AND o.kind = 'SALE' AND o.received_at IS NOT NULL
-                   ), 0)
-
-                   -
-
                    NVL((
                        SELECT SUM(loss)
                        FROM IMS_MOVEMENT
@@ -109,6 +100,11 @@ class Shops {
                    ), 0) purchases
 
             FROM IMS_SHOP h
+            LEFT JOIN (
+                SELECT a.shop_id,SUM(a.quantity) units,SUM(a.cost) cost,
+                       SUM(CASE WHEN a.order_gross=0 THEN 0 ELSE a.gross*o.total/a.order_gross END) revenue
+                FROM sale_activity a JOIN IMS_ORDERS o ON o.id=a.order_id GROUP BY a.shop_id
+            ) activity ON activity.shop_id=h.id
 
             WHERE h.active = 1
 
@@ -150,60 +146,21 @@ class Shops {
     static Object sales(Connection db, long shop)
                         throws SQLException {
 
-        String sql = """
-            SELECT p.name,
-                   SUM(l.quantity) units,
-                   SUM(l.quantity * l.unit_price) gross
-
-            FROM IMS_ORDERS o
-
-            JOIN IMS_ORDER_ITEMS l
-                ON l.order_id = o.id
-
-            JOIN IMS_PRODUCT p
-                ON p.id = l.product_id
-
-            WHERE o.kind = 'SALE' AND o.received_at IS NOT NULL
-            AND o.shop_id = ?
-
-            GROUP BY p.id, p.name
-
-            ORDER BY units DESC
-            """;
-
-        return rows(db, sql, shop);
+        return rows(db,SALE_ACTIVITY + """
+            SELECT p.name,SUM(a.quantity) units,SUM(a.gross) gross
+            FROM sale_activity a JOIN IMS_PRODUCT p ON p.id=a.product_id
+            WHERE a.shop_id=? GROUP BY p.id,p.name ORDER BY units DESC
+            """,shop);
     }
 
-
-    // Show five best-selling products
-    static Object topFive(Connection db, long shop)
-                          throws SQLException {
-
-        String sql = """
-            SELECT p.name,
-                   SUM(l.quantity) units
-
-            FROM IMS_ORDERS o
-
-            JOIN IMS_ORDER_ITEMS l
-                ON l.order_id = o.id
-
-            JOIN IMS_PRODUCT p
-                ON p.id = l.product_id
-
-            WHERE o.kind = 'SALE' AND o.received_at IS NOT NULL
-            AND o.shop_id = ?
-
-            GROUP BY p.id, p.name
-
-            ORDER BY units DESC, p.name
-
+    static Object topFive(Connection db,long shop) throws SQLException {
+        return rows(db,SALE_ACTIVITY + """
+            SELECT p.name,SUM(a.quantity) units
+            FROM sale_activity a JOIN IMS_PRODUCT p ON p.id=a.product_id
+            WHERE a.shop_id=? GROUP BY p.id,p.name ORDER BY units DESC,p.name
             FETCH FIRST 5 ROWS ONLY
-            """;
-
-        return rows(db, sql, shop);
+            """,shop);
     }
-
 
     // Show purchased products
     static Object purchases(Connection db, long shop)

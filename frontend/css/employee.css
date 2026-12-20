@@ -1,0 +1,208 @@
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    font-family: 'Segoe UI', sans-serif;
+}
+
+body {
+    min-height: 100vh;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background: #f3f7fc;
+    padding: 20px;
+}
+
+/* Main Container */
+.login-container {
+    position: relative;
+    width: min(100%, 820px);
+    min-height: 450px;
+    display: flex;
+    overflow: hidden;
+    background: #ffffff;
+    border: 2px solid #1677e8;
+    border-radius: 5px;
+    box-shadow:
+        0 0 10px #1677e8,
+        0 0 25px rgba(22, 119, 232, 0.4);
+}
+
+/* Login Form Section */
+.login-form {
+    width: 55%;
+    padding: 46px 36px;
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+}
+
+.login-form h1 {
+    color: #17324f;
+    font-size: 28px;
+    text-align: center;
+    margin-bottom: 12px;
+}
+
+.subtitle {
+    color: #536b84;
+    text-align: center;
+    font-size: 14px;
+    margin-bottom: 40px;
+}
+
+/* Input Boxes */
+.input-box {
+    width: 100%;
+    min-height: var(--ui-control);
+    margin: 20px 0;
+    position: relative;
+    border-bottom: 2px solid var(--ui-field-border);
+}
+
+.input-box input {
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: #17324f;
+    font-size: 16px;
+    padding: 7px 34px 7px 5px;
+}
+
+.input-box input::placeholder {
+    color: #536b84;
+}
+
+.input-box input:focus {
+    border: none;
+}
+
+.input-box:focus-within {
+    border-bottom: 2px solid #1677e8;
+}
+
+/* Login Button */
+.login-btn {
+    width: 100%;
+    min-height: var(--ui-control);
+    margin-top: 25px;
+    border: 2px solid #1677e8;
+    border-radius: 35px;
+    background: linear-gradient(
+        180deg,
+        #1677e8,
+        #1d4b77,
+        #102f50
+    );
+    color: white;
+    font-size: 15px;
+    font-weight: bold;
+    cursor: pointer;
+    transition: 0.4s;
+}
+
+.login-btn:hover {
+    background: #1677e8;
+    box-shadow: 0 0 15px #1677e8;
+    transform: translateY(-2px);
+}
+
+/* Message */
+.message {
+    color: #13579e;
+    text-align: center;
+    margin-top: 15px;
+}
+
+/* Welcome Panel */
+.welcome-panel {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 66%;
+    height: 100%;
+    padding: 60px 45px 60px 180px;
+
+    background: linear-gradient(
+        135deg,
+        #1d4b77,
+        #102f50
+    );
+
+    clip-path: polygon(
+        0 0,
+        100% 0,
+        100% 100%,
+        72% 100%
+    );
+
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: flex-end;
+    text-align: right;
+    color: white;
+}
+
+.welcome-panel h1 {
+    font-size: 30px;
+    font-weight: 800;
+    margin-bottom: 15px;
+}
+
+.welcome-panel p {
+    max-width: 270px;
+    font-size: 15px;
+    line-height: 1.6;
+    color: #fff;
+}
+
+.role-icon {
+    font-size: 45px;
+    margin-top: 20px;
+}
+
+.welcome-panel h3 {
+    margin-top: 8px;
+    font-size: 20px;
+}
+
+/* Responsive Design */
+@media (max-width: 700px) {
+    .login-container {
+        width: 100%;
+        min-height: auto;
+        flex-direction: column;
+    }
+
+    .login-form {
+        width: 100%;
+        padding: 45px 25px;
+    }
+
+    .welcome-panel {
+        position: relative;
+        width: 100%;
+        min-height: 230px;
+        padding: 35px 20px;
+        clip-path: none;
+        align-items: center;
+        text-align: center;
+    }
+
+    .welcome-panel h1 {
+        font-size: 28px;
+    }
+
+    .welcome-panel p {
+        font-size: 15px;
+    }
+}
+
+

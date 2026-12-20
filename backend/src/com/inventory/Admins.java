@@ -50,6 +50,7 @@ class Admins {
 
                 throw new Problem(400, "Incorrect current password.");
             }
+
             // Hash and save the new password
             Accounts.setPassword(db, user.id(), newPassword);
 

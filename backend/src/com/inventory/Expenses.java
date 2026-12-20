@@ -14,13 +14,17 @@ class Expenses {
             ORDER BY e.expense_date DESC,e.id DESC
             """);
         if (action.equals("add")) {
+            String request=Integrity.requestId(data);
+            if (Integrity.alreadyRecorded(db,Integrity.Entry.EXPENSE,user.id(),request)) return ok();
             long shop = id(data,"shop_id");
             Inventory.lockActiveShop(db,shop);
             var amount = money(data,"amount");
             if (amount.signum() <= 0) throw new Problem(400,"Enter a positive expense amount.");
-            var date = java.sql.Date.valueOf(field(data,"expense_date"));
-            update(db,"INSERT INTO IMS_EXPENSE(shop_id,actor_id,description,amount,expense_date) VALUES(?,?,?,?,?)",
-                    shop,user.id(),field(data,"description"),amount,date);
+            var date = formDate(data,"expense_date");
+            if (date.toLocalDate().isAfter(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kabul"))))
+                throw new Problem(400,"Expense date cannot be in the future.");
+            update(db,"INSERT INTO IMS_EXPENSE(shop_id,actor_id,description,amount,expense_date,request_id) VALUES(?,?,?,?,?,?)",
+                    shop,user.id(),field(data,"description"),amount,date,request);
             return ok();
         }
         return unknown();

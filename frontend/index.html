@@ -1,21 +1,256 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Welcome | Inventory and Sales Management System</title>
-    <link rel="stylesheet" href="css/role.css">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>Welcome Page</title>
+
+
+
+    <style>
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Segoe UI', sans-serif;
+        }
+
+        body {
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 25px;
+            background: #f3f7fc;
+            color: #17324f;
+        }
+
+        /* MAIN CONTAINER */
+        .container {
+            position: relative;
+            width: 100%;
+            max-width: 920px;
+            padding: 38px 32px;
+
+            background: #ffffff;
+            border: 2px solid #1677e8;
+            border-radius: 15px;
+
+            text-align: center;
+
+            box-shadow:
+                0 0 12px #1677e8,
+                0 0 30px rgba(22, 119, 232, .15),
+                0 0 55px rgba(22, 119, 232, .18);
+        }
+
+        /* HEADER */
+        .header h1 {
+            font-size: clamp(25px, 3vw, 32px);
+            font-weight: 800;
+            margin-bottom: 15px;
+            color: #17324f;
+        }
+
+        .header h1 span {
+            color: #1463b8;
+        }
+
+        .header p {
+            color: #536b84;
+            font-size: 15px;
+            margin-bottom: 28px;
+        }
+
+        /* ACCOUNT CARDS */
+        .accounts {
+            display: flex;
+            justify-content: center;
+            gap: var(--ui-gap);
+        }
+
+        .account {
+            flex: 1;
+            min-height: 158px;
+            padding: 20px 14px;
+
+            background: #f3f7fb;
+            border: 1px solid #d3e6ff;
+            border-radius: 15px;
+
+            text-decoration: none;
+            color: #17324f;
+
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+
+            transition: .35s ease;
+        }
+
+        /* ICON */
+        .icon {
+            width: 52px;
+            height: 52px;
+
+            display: flex;
+            justify-content: center;
+            align-items: center;
+
+            background: rgba(22, 119, 232, .12);
+            border: 1px solid rgba(22, 119, 232, .15);
+            border-radius: 50%;
+
+            font-size: 35px;
+            margin-bottom: 12px;
+        }
+
+        /* CARD TEXT */
+        .account h3 {
+            font-size: 17px;
+            margin-bottom: 10px;
+            font-weight: 700;
+        }
+
+        .account p {
+            color: #536b84;
+            font-size: 13px;
+        }
+
+        /* HOVER EFFECT */
+        .account:hover {
+            transform: translateY(-10px);
+
+            border-color: #1463b8;
+
+            box-shadow:
+                0 0 12px rgba(22, 119, 232, .15),
+                0 0 25px rgba(22, 119, 232, .15);
+        }
+
+        .account:hover .icon {
+            background: #1463b8;
+            box-shadow: 0 0 18px rgba(22, 119, 232, .15);
+        }
+
+        /* FOOTER */
+        .footer {
+            margin-top: 50px;
+            color: #536b84;
+            font-size: 12px;
+        }
+
+        .footer span {
+            color: #1463b8;
+        }
+
+        /* RESPONSIVE DESIGN */
+        @media (max-width: 700px) {
+
+            body {
+                padding: 15px;
+            }
+
+            .container {
+                padding: 40px 20px;
+            }
+
+            .header h1 {
+                font-size: 28px;
+            }
+
+            .header p {
+                margin-bottom: 30px;
+            }
+
+            .accounts {
+                flex-direction: column;
+                gap: 18px;
+            }
+
+            .account {
+                min-height: 190px;
+                padding: 25px;
+            }
+
+            .footer {
+                margin-top: 30px;
+            }
+        }
+
+    </style>
+    <link rel="stylesheet" href="css/dark.css">
+    <script src="js/i18n.js"></script>
+    <script src="js/theme.js"></script>
 </head>
-<body>
-    <main class="welcome">
-        <h1>Welcome to Our System</h1>
-        <p class="system-name">Inventory and Sales Management System</p>
-        <p>Select your account type to continue.</p>
-        <nav aria-label="Account type">
-            <a href="customer.html">Customer</a>
-            <a href="employee-login.html">Employee</a>
-            <a href="admin-login.html">Admin</a>
-        </nav>
-    </main>
+
+<body class="public-page">
+
+    <div class="container">
+
+        <!-- HEADER -->
+        <div class="header">
+
+            <h1>Welcome to <span>Our System</span></h1>
+
+            <p>
+                Please select your account type to continue
+            </p>
+
+        </div>
+
+        <!-- ACCOUNT OPTIONS -->
+        <div class="accounts">
+
+            <!-- CUSTOMER -->
+            <a href="customer.html" class="account">
+
+                <div class="icon" aria-hidden="true" data-action-icon="cart"></div>
+
+                <h3>Customer</h3>
+
+                <p>Explore products and shopping</p>
+
+            </a>
+
+            <!-- EMPLOYEE -->
+            <a href="employee-login.html" class="account">
+
+                <div class="icon" aria-hidden="true" data-action-icon="account"></div>
+
+                <h3>Employee</h3>
+
+                <p>Access your employee account</p>
+
+            </a>
+
+            <!-- ADMIN -->
+            <a href="admin-login.html" class="account">
+
+                <div class="icon" aria-hidden="true" data-action-icon="shield"></div>
+
+                <h3>Admin</h3>
+
+                <p>Manage and control the system</p>
+
+            </a>
+
+        </div>
+
+        <!-- FOOTER -->
+        <div class="footer">
+
+            <p>Inventory Management System | <span>2026</span></p>
+
+        </div>
+
+    </div>
+
 </body>
 </html>
+
+

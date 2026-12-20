@@ -102,7 +102,7 @@ class Notifications {
             SELECT %s p.name product,
                    h.name shop,
                    s.quantity,
-                   (CASE WHEN h.warehouse=1 THEN COALESCE(s.stock_alarm,p.alarm) ELSE s.stock_alarm END) alarm
+                   s.stock_alarm alarm
 
             FROM IMS_STOCK s
 
@@ -114,7 +114,7 @@ class Notifications {
 
             WHERE p.active = 1
             AND h.active = 1
-            AND (s.quantity=0 OR s.quantity <= (CASE WHEN h.warehouse=1 THEN COALESCE(s.stock_alarm,p.alarm) ELSE s.stock_alarm END))
+            AND (s.quantity=0 OR s.quantity <= s.stock_alarm)
 
             ORDER BY s.quantity
             """.formatted(includeIds ? "p.id product_id, h.id shop_id," : "");

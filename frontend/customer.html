@@ -1,57 +1,220 @@
+
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Customer Login &amp; Signup</title>
-    <link rel="stylesheet" href="css/role.css">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>Customer Login & Signup</title>
+
+    <link rel="stylesheet" href="css/customer.css">
+
+    <link rel="stylesheet" href="css/auth-icons.css">
+    <link rel="stylesheet" href="css/dark.css">
+    <script src="js/i18n.js"></script>
+    <script src="js/theme.js"></script>
 </head>
-<body>
-    <main id="authContainer">
-        <form id="loginForm" class="login">
+
+<body class="public-page">
+
+<div class="container" id="authContainer">
+
+    <!-- LOGIN FORM -->
+    <div class="form-box login">
+
+        <form id="loginForm">
+
             <h1>Login</h1>
-            <label for="loginUsername">Username</label>
-            <input id="loginUsername" type="text" autocomplete="username" required>
 
-            <label for="loginPassword">Password</label>
-            <input id="loginPassword" type="password" autocomplete="current-password" required>
+            <div class="input-box">
+                <input type="text"
+                       id="loginUsername"
+                       placeholder="Username"
+                       autocomplete="username"
+                       required>
 
-            <button type="submit">Login</button>
-            <p class="switch-text">Don't have an account? <a href="#signupForm" id="showSignup">Sign Up</a></p>
-            <p class="message" role="status" id="loginMessage"></p>
+                <svg class="auth-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <circle cx="12" cy="8" r="3.5"/>
+                    <path d="M5 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1"/>
+                </svg>
+            </div>
+
+            <div class="input-box">
+                <input type="password"
+                       id="loginPassword"
+                       placeholder="Password"
+                       autocomplete="current-password"
+                       required>
+
+                <svg class="auth-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <rect x="5" y="10" width="14" height="11" rx="2.5"/>
+                    <path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/>
+                </svg>
+            </div>
+
+            <button type="submit" class="btn" data-action-icon="sign-in">
+                Login
+            </button>
+
+            <p class="switch-text">
+                Don't have an account?
+                <a href="#" id="showSignup">Sign Up</a>
+            </p>
+
+            <p class="message" id="loginMessage"></p>
+
         </form>
 
-        <form id="signupForm" class="register">
+    </div>
+
+
+    <!-- SIGNUP FORM -->
+    <div class="form-box register">
+
+        <form id="signupForm">
+
             <h1>Create Account</h1>
-            <label for="customerName">Full name</label>
-            <input id="customerName" type="text" required>
 
-            <label for="customerUsername">Username</label>
-            <input id="customerUsername" type="text" autocomplete="username" required>
+            <div class="input-box">
+                <input type="text"
+                       id="customerName"
+                       placeholder="Customer Name"
+                       required>
 
-            <label for="customerPhone">Phone</label>
-            <input id="customerPhone" type="tel" required>
+                <svg class="auth-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1"/></svg>
+            </div>
 
-            <label for="customerEmail">Email</label>
-            <input id="customerEmail" type="email" required>
+           <div class="input-box">
+                <input type="text"
+                       id="customerUsername"
+                       aria-label="Username"
+                       placeholder="Username"
+                       autocomplete="username"
+                       required>
 
-            <label for="customerAddress">Address</label>
-            <input id="customerAddress" type="text" required>
+                <svg class="auth-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1"/></svg>
+            </div>
 
-            <label for="customerPassword">Password</label>
-            <input id="customerPassword" type="password" minlength="8" autocomplete="new-password" required>
+            <div class="input-box">
+                <input type="tel"
+                       id="customerPhone"
+                       placeholder="Phone"
+                       required>
 
-            <label for="confirmPassword">Confirm password</label>
-            <input id="confirmPassword" type="password" minlength="8" autocomplete="new-password" required>
+                <svg class="auth-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 3H5a2 2 0 0 0-2 2 16 16 0 0 0 16 16 2 2 0 0 0 2-2v-3l-5-2-2 2a11 11 0 0 1-6-6l2-2z"/></svg>
+            </div>
 
-            <button type="submit">Create Account</button>
-            <p class="switch-text">Already have an account? <a href="#loginForm" id="showLogin">Sign In</a></p>
-            <p class="message" role="status" id="signupMessage"></p>
+            <div class="input-box">
+                <input type="email"
+                       id="customerEmail"
+                       placeholder="Email"
+                       required>
+
+                <svg class="auth-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg>
+            </div>
+
+            <div class="input-box">
+                <input type="text"
+                       id="customerAddress"
+                       placeholder="Address(Afghanistan,kabul,Darlaman)"
+                       required>
+
+                <svg class="auth-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>
+            </div>
+
+            <div class="input-box">
+                <input type="password"
+                       id="customerPassword"
+                       placeholder="Password"
+                       minlength="8"
+                       autocomplete="new-password"
+                       required>
+
+                <svg class="auth-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>
+            </div>
+
+            <div class="input-box">
+                <input type="password"
+                       id="confirmPassword"
+                       placeholder="Confirm Password"
+                       minlength="8"
+                       autocomplete="new-password"
+                       required>
+
+                <svg class="auth-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>
+            </div>
+
+            <button type="submit" class="btn" data-action-icon="account">
+                Create Account
+            </button>
+
+            <p class="switch-text">
+                Already have an account?
+                <a href="#" id="showLogin">Sign In</a>
+            </p>
+
+            <p class="message" id="signupMessage"></p>
+
         </form>
 
-        <a href="index.html">Back to Welcome</a>
-    </main>
-    <script src="js/api.js"></script>
-    <script src="js/customer.js"></script>
+    </div>
+
+
+    <!-- WELCOME ANIMATION PANEL -->
+    <div class="toggle-box">
+
+        <!-- LOGIN WELCOME PANEL -->
+        <div class="toggle-panel toggle-left">
+
+            <h2>WELCOME BACK!</h2>
+
+            <p>
+                We are happy to have you with us again.
+                If you need anything, we are here to help.
+            </p>
+
+            <button type="button"
+                    class="btn outline-btn"
+                    id="panelShowSignup" data-action-icon="account">
+
+                Create Account
+
+            </button>
+
+        </div>
+
+
+        <!-- SIGNUP WELCOME PANEL -->
+        <div class="toggle-panel toggle-right">
+
+            <h2>WELCOME!</h2>
+
+            <p>
+                We're delighted to have you here.
+                Create your customer account and enjoy shopping.
+            </p>
+
+            <button type="button"
+                    class="btn outline-btn"
+                    id="panelShowLogin" data-action-icon="sign-in">
+
+                Sign In
+
+            </button>
+
+        </div>
+
+    </div>
+
+</div>
+
+
+<script src="js/api.js"></script>
+<script src="js/customer.js"></script>
+
 </body>
 </html>
+
+
+

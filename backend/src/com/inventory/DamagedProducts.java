@@ -42,6 +42,8 @@ class DamagedProducts {
                       Map<String, String> data)
                       throws SQLException {
 
+        String request=Integrity.requestId(data);
+        if (Integrity.alreadyRecorded(db,Integrity.Entry.DAMAGE,user.id(),request)) return ok();
         long shop = id(data, "shop_id");
 
         long product = id(data, "product_id");
@@ -51,10 +53,11 @@ class DamagedProducts {
         Inventory.lock(db, product);
 
         String reason = field(data, "reason");
+        if (reason.length()>500) throw new Problem(400,"Use up to 500 characters for the damage reason.");
         Inventory.lockActiveShop(db,shop);
         var loss = Batches.cost(Batches.take(db,shop,product,count,false)).setScale(2, java.math.RoundingMode.HALF_UP);
-        update(db,"INSERT INTO IMS_MOVEMENT(kind,product_id,shop_id,quantity,actor_id,reason,loss) VALUES('DAMAGE',?,?,?,?,?,?)",
-                product,shop,count,user.id(),reason,loss);
+        update(db,"INSERT INTO IMS_MOVEMENT(kind,product_id,shop_id,quantity,actor_id,reason,loss,request_id) VALUES('DAMAGE',?,?,?,?,?,?,?)",
+                product,shop,count,user.id(),reason,loss,request);
 
         return Map.of("loss", loss);
     }

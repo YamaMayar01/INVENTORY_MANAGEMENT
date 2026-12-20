@@ -6,6 +6,19 @@ import java.util.Map;
 import static com.inventory.Server.*;
 
 class Transfers {
+    static void installSchema(Connection db) throws SQLException {
+        Orders.installDdl(db,"ALTER TABLE IMS_TRANSFER ADD (REQUEST_ID VARCHAR2(36))");
+        Orders.installDdl(db,"CREATE UNIQUE INDEX IMS_TRANSFER_REQUEST_UQ ON IMS_TRANSFER(REQUEST_ID)");
+        Orders.installDdl(db,"ALTER TABLE IMS_TRANSFER_DETAIL ADD (ITEM_UNIT VARCHAR2(10))");
+        Orders.installDdl(db,"ALTER TABLE IMS_ORDER_ITEMS ADD (ITEM_UNIT VARCHAR2(10))");
+        Orders.installDdl(db,"ALTER TABLE IMS_PRODUCT_BATCH ADD (ARRIVED_AT TIMESTAMP)");
+        Orders.installDdl(db,"ALTER TABLE IMS_PRODUCT_BATCH ADD (TRANSFER_ID REFERENCES IMS_TRANSFER(id))");
+        Orders.installDdl(db,"ALTER TABLE IMS_PRODUCT_BATCH ADD (SOURCE_BATCH_ID REFERENCES IMS_PRODUCT_BATCH(id))");
+        Orders.installDdl(db,"ALTER TABLE IMS_ORDERS ADD (SALE_REQUEST_ID VARCHAR2(36))");
+        Orders.installDdl(db,"CREATE UNIQUE INDEX IMS_ORDER_SALE_REQUEST_UQ ON IMS_ORDERS(SALE_REQUEST_ID)");
+        Orders.installDdl(db,"ALTER TABLE IMS_ORDERS ADD (POOLED_SALE NUMBER(1))");
+    }
+
     static Object run(Connection db,User user,String action,Map<String,String> data) throws SQLException {
         staff(user);
         if (action.equals("list")) return rows(db,"""

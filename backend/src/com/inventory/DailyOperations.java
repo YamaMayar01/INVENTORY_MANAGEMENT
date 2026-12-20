@@ -20,6 +20,7 @@ class DailyOperations {
         if (action.equals("transfer")) {
             return Transfers.add(db, user, data);
         }
+
         return unknown();
     }
 
@@ -63,7 +64,7 @@ class DailyOperations {
     static Object sales(Connection db, String mask)
                         throws SQLException {
 
-        String sql = "SELECT o.id, h.name shop, "
+        String sql = "SELECT o.id, CASE WHEN o.pooled_sale=1 THEN 'Shop fulfillment' ELSE h.name END shop, "
                    + "a.name recorded_by, o.payment, "
                    + "SUM(l.quantity) units, "
                    + "o.total, o.paid, o.created_at "
@@ -73,7 +74,7 @@ class DailyOperations {
                    + "JOIN IMS_ACCOUNT a ON a.id = o.actor_id "
                    + "WHERE o.kind = 'SALE' "
                    + "AND TRUNC(o.received_at, ?) = TRUNC(SYSDATE, ?) "
-                   + "GROUP BY o.id, h.name, a.name, o.payment, "
+                   + "GROUP BY o.id, h.name, o.pooled_sale, a.name, o.payment, "
                    + "o.total, o.paid, o.created_at "
                    + "ORDER BY o.id DESC";
 
@@ -87,7 +88,7 @@ class DailyOperations {
 
         String sql = "SELECT o.id, v.name supplier, "
                    + "h.name shop, p.name product, "
-                   + "l.quantity, l.unit_price, o.received_at "
+                   + "l.quantity, l.unit_price, COALESCE(l.fifo_total,ROUND(l.quantity*l.unit_price,2)) subtotal, o.received_at "
                    + "FROM IMS_ORDERS o "
                    + "JOIN IMS_SUPPLIER v ON v.id = o.supplier_id "
                    + "JOIN IMS_SHOP h ON h.id = o.shop_id "

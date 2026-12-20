@@ -4,31 +4,43 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Inventory Dashboard</title>
+    <script src="js/i18n.js"></script>
+    <script src="js/theme.js"></script>
     <link rel="stylesheet" href="css/dashboard.css">
     <script defer src="js/api.js"></script>
     <script defer src="js/reports.js"></script>
     <script defer src="js/dashboard.js"></script>
+    <link rel="stylesheet" href="css/dark.css">
+    <link rel="stylesheet" href="css/overview.css">
 </head>
-<body>
+<body class="ims-dashboard">
     <header class="topbar">
-        <a class="brand" href="/">Inventory Management System</a>
+        <a class="brand" href="/"><img class="brand-icon" src="yama-mayar-logo.png" alt="Yama Mayar Computer Science" width="50" height="42">Inventory Management System</a>
         <div class="actions">
-            <button id="notifications" type="button">Notifications</button>
+            <button id="notifications" type="button" data-action-icon="bell">Notifications</button>
+            <button id="theme-toggle" type="button" aria-pressed="false">Dark mode</button>
             <div id="identity"></div>
-            <button id="logout" type="button">Sign out</button>
+            <button id="logout" type="button" data-action-icon="sign-out">Sign out</button>
         </div>
     </header>
     <aside class="sidebar">
         <nav id="tabs" aria-label="Dashboard"></nav>
     </aside>
     <main>
-        <section class="heading"><h1 id="title">Dashboard</h1><p id="status" role="status"></p></section>
+        <section class="heading">
+            <div class="page-heading-copy">
+                <h1 id="title">Dashboard</h1>
+                <div id="page-context"></div>
+            </div>
+            <div id="page-actions" class="page-actions"></div>
+            <p id="status" role="status"></p>
+        </section>
         <section id="content" aria-label="Dashboard content"></section>
     </main>
     <dialog id="detail">
         <div class="actions no-print">
-            <button id="print" type="button">Print receipt</button>
-            <button id="close" type="button">Close</button>
+            <button id="print" type="button" data-action-icon="print">Print receipt</button>
+            <button id="close" type="button" data-action-icon="close">Close</button>
         </div>
         <div id="detailBody"></div>
     </dialog>

@@ -1,24 +1,63 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Admin Login</title>
     <link rel="stylesheet" href="css/role.css">
+
+    <link rel="stylesheet" href="css/admin.css">
+    <link rel="stylesheet" href="css/auth-icons.css">
+    <link rel="stylesheet" href="css/dark.css">
+    <script src="js/i18n.js"></script>
+    <script src="js/theme.js"></script>
 </head>
-<body>
-    <main>
+<body class="public-page">
+
+<div class="login-container">
+
+    <div class="login-form">
         <h1>Admin Login</h1>
+        <p class="subtitle">Sign in to manage the entire system</p>
+
         <form id="adminLoginForm">
-            <label for="username">Username</label>
-            <input id="username" type="text" autocomplete="username" required>
-            <label for="password">Password</label>
-            <input id="password" type="password" autocomplete="current-password" required>
-            <button type="submit">Sign In</button>
+
+            <div class="input-box">
+                <input type="text" id="username"
+                       placeholder="Admin Username" required>
+                <svg class="auth-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1"/></svg>
+            </div>
+
+            <div class="input-box">
+                <input type="password" id="password"
+                       placeholder="Password" required>
+                <svg class="auth-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>
+            </div>
+
+            <button type="submit" class="login-btn" data-action-icon="sign-in">
+                Sign In
+            </button>
+
+            <p id="message" class="message"></p>
         </form>
-        <a href="index.html">Back to Welcome</a>
-    </main>
-    <script src="js/api.js"></script>
-    <script src="js/role-login.js"></script>
+    </div>
+
+    <div class="welcome-panel">
+        <h1>WELCOME ADMIN!</h1>
+        <p>
+            Manage employees, customers, products,
+            suppliers, inventory and all system operations.
+        </p>
+        <span class="role-icon">🛡️</span>
+        <h3>Administrator</h3>
+    </div>
+
+</div>
+
+<script src="js/api.js"></script>
+<script src="js/role-login.js"></script>
 </body>
 </html>
+
+

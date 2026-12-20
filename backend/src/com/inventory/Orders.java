@@ -1,3 +1,4 @@
+
 package com.inventory;
 
 import java.sql.*;
@@ -11,73 +12,8 @@ import static com.inventory.Server.*;
 
 class Orders {
 
-    // Keep transaction ownership with the caller when auto-commit is already off.
-    // Otherwise this dispatcher owns the transaction for the operation.
-    static Object run(Connection db, User user, String kind, String action,
-                      Map<String, String> data) throws SQLException {
-        if (kind == null || !Set.of("SALE", "PURCHASE").contains(kind)) {
-            throw new Problem(400, "Invalid order type.");
-        }
-        if (action == null) throw new Problem(400, "Invalid order action.");
-        if (user.customer()) {
-            if (!kind.equals("SALE") || !Set.of("list", "detail", "add").contains(action)) {
-                throw new Problem(403, "You are not allowed to perform this action.");
-            }
-        } else {
-            staff(user);
-        }
-        if (Set.of("list", "detail").contains(action)) {
-            return dispatch(db, user, kind, action, data);
-        }
-
-        boolean ownsTransaction = db.getAutoCommit();
-        Savepoint savepoint = null;
-        if (ownsTransaction) db.setAutoCommit(false);
-        else savepoint = db.setSavepoint();
-        boolean finished = false;
-        try {
-            Object result = dispatch(db, user, kind, action, data);
-            if (ownsTransaction) db.commit();
-            finished = true;
-            return result;
-        } catch (SQLException | RuntimeException | Error failure) {
-            try {
-                if (ownsTransaction) db.rollback();
-                else db.rollback(savepoint);
-                finished = true;
-            } catch (SQLException rollbackFailure) {
-                failure.addSuppressed(rollbackFailure);
-                // A failed rollback leaves the connection unsafe for reuse.
-                try { db.close(); }
-                catch (SQLException closeFailure) { failure.addSuppressed(closeFailure); }
-            }
-            throw failure;
-        } finally {
-            // Enabling auto-commit can commit pending work: only restore after
-            // a successful commit or rollback.
-            if (ownsTransaction && finished) db.setAutoCommit(true);
-        }
-    }
-
-    private static Date parseReviewDate(String value, String label) {
-        try {
-            if (value == null || !value.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) {
-                throw new java.time.format.DateTimeParseException("Invalid date", "", 0);
-            }
-            java.time.LocalDate date = java.time.LocalDate.parse(value);
-            if (date.getYear() < 1) {
-                throw new java.time.format.DateTimeParseException("Invalid year", value, 0);
-            }
-            return Date.valueOf(date);
-        } catch (java.time.format.DateTimeParseException ex) {
-            throw new Problem(400, label + " must be a valid date (YYYY-MM-DD).");
-        }
-    }
-
-
-
-    // Internal dispatcher
-    private static Object dispatch(Connection db, User user,
+    // Main method
+    static Object run(Connection db, User user,
                       String kind, String action,
                       Map<String, String> data)
                       throws SQLException {
@@ -94,13 +30,41 @@ class Orders {
             return detail(db, user, kind, data);
         }
 
+        if (kind.equals("SALE") && action.equals("review-prices") && user.customer()) {
+            return reviewPrices(db, user, data);
+        }
+
+
+        if (kind.equals("SALE") && user.customer()
+            && Set.of("quote-cart", "checkout").contains(action)) {
+            return customerCheckout(db, user, data, action.equals("checkout"));
+        }
+
+        if (kind.equals("SALE") && action.equals("quote")) {
+            long shop = id(data, "shop_id");
+            checkShop(db, shop);
+            BigDecimal total = BigDecimal.ZERO;
+            List<Map<String, Object>> products = new ArrayList<>();
+            for (var entry : getItems(data, true).entrySet()) {
+                long product = entry.getKey();
+                BigDecimal count = Inventory.productQuantity(db, product, entry.getValue()[1]);
+                var allocations = Batches.quote(db, shop, product, count);
+                var subtotal = Batches.saleTotal(allocations);
+                total = total.add(subtotal);
+                products.add(Map.of("product_id", product, "subtotal", subtotal,
+                    "prices", priceBreakdown(allocations), "quote", quoteKey(allocations)));
+            }
+            return Map.of("subtotal", total, "products", products);
+        }
+
         if (action.equals("add")) {
-            return create(db, user, kind, data);
+            return kind.equals("SALE") ? createSale(db,user,data,Map.of()) : create(db,user,kind,data);
         }
 
         if (kind.equals("PURCHASE") && action.equals("add-product-lines")) {
-            return createPurchase(db, user, data);
+            return createPurchase(db,user,data);
         }
+
 
         if (kind.equals("PURCHASE") && Set.of("add-product", "add-product-with-unit").contains(action)) {
             staff(user);
@@ -115,20 +79,7 @@ class Orders {
 
         if (kind.equals("SALE") && action.equals("edit-due-date")) {
             admin(user);
-            long order = id(data, "id");
-            Date due = parseReviewDate(data.get("due_date"), "Due date");
-            if (due.toLocalDate().isBefore(LocalDate.now(java.time.ZoneId.of("Asia/Kabul")))) {
-                throw new Problem(400, "Due date cannot be in the past.");
-            }
-            int changed = update(db, """
-                UPDATE IMS_ORDERS SET due_date=?
-                WHERE id=? AND kind='SALE' AND payment='CREDIT'
-                  AND cancelled_at IS NULL AND total>paid
-                """, due, order);
-            if (changed != 1) {
-                throw new Problem(409, "Only credit sales with an outstanding balance can be rescheduled.");
-            }
-            return ok();
+            return editSaleDueDate(db, data);
         }
 
         if (action.equals("pay")) {
@@ -144,15 +95,52 @@ class Orders {
             int changed = update(db, """
                 UPDATE IMS_ORDERS SET cancelled_at=SYSDATE
                 WHERE id=? AND kind=? AND received_at IS NULL AND cancelled_at IS NULL
-                AND (kind <> 'SALE' OR paid = 0)
+                AND paid = 0
                 """, id(data,"id"), kind);
-            if (changed != 1) throw new Problem(409,kind.equals("SALE") ? "Only pending sales without payments can be cancelled." : "Only pending orders can be cancelled.");
+            if (changed != 1) throw new Problem(409,kind.equals("SALE") ? "Only pending sales without payments can be cancelled." : "Only pending purchase orders without payments can be cancelled.");
             return ok();
         }
 
         return unknown();
     }
 
+
+    private static Object editSaleDueDate(Connection db, Map<String, String> data) throws SQLException {
+        long order = id(data, "id");
+        Date due = formDate(data, "due_date");
+        if (due.toLocalDate().isBefore(LocalDate.now(java.time.ZoneId.of("Asia/Kabul")))) {
+            throw new Problem(400, "Due date cannot be in the past.");
+        }
+
+        int changed = update(db, """
+            UPDATE IMS_ORDERS SET due_date=?
+            WHERE id=? AND kind='SALE' AND payment='CREDIT'
+              AND cancelled_at IS NULL AND total>paid
+            """, due, order);
+        if (changed != 1) {
+            throw new Problem(409, "Only credit sales with an outstanding balance can be rescheduled.");
+        }
+        return ok();
+    }
+
+    static void installPurchaseSchema(Connection db) throws SQLException {
+        for (String ddl : List.of(
+            "ALTER TABLE IMS_ORDERS ADD (PURCHASE_REQUEST_ID VARCHAR2(36))",
+            "ALTER TABLE IMS_ORDER_ITEMS ADD (PURCHASE_STOCK_ALARM NUMBER(10))",
+            "ALTER TABLE IMS_ORDER_ITEMS ADD (UNITS_PER_PACKAGE NUMBER(15,3))",
+            "CREATE UNIQUE INDEX IMS_ORDER_PURCHASE_REQUEST_UQ ON IMS_ORDERS(PURCHASE_REQUEST_ID)")) {
+            installDdl(db,ddl);
+        }
+    }
+
+    static void installDdl(Connection db,String ddl) throws SQLException {
+        try (Statement statement = db.createStatement()) {
+            statement.execute(ddl);
+        } catch (SQLException error) {
+            int existing = ddl.startsWith("ALTER TABLE") ? 1430 : 955;
+            if (error.getErrorCode() != existing) throw error;
+        }
+    }
 
     private static Object createPurchase(Connection db,User user,Map<String,String> data) throws SQLException {
         String token = UUID.fromString(field(data,"request_id")).toString();
@@ -179,7 +167,7 @@ class Orders {
                     long product=Long.parseLong(item[0]);
                     mergePurchaseLine(combined,product,item);
                     if (line.containsKey("warehouse_maximum_stock")) {
-                        admin(user);
+                        staff(user);
                         String limit=line.get("warehouse_maximum_stock");
                         String earlier=limitUpdates.putIfAbsent(product,limit);
                         if (earlier!=null && !earlier.equals(limit))
@@ -199,9 +187,7 @@ class Orders {
             for (String[] item : combined.values()) items.add(String.join(",",item));
             Map<String,String> order = new HashMap<>(data);
             order.put("items",items.toString());
-            var result = (Map<?, ?>) create(db, user, "PURCHASE", order);
-            update(db, "UPDATE IMS_ORDERS SET purchase_request_id=? WHERE id=?", token, result.get("id"));
-            return result;
+            return create(db,user,"PURCHASE",order,token,null,Map.of());
         } catch (SQLException error) {
             if (error.getErrorCode() != 1) throw error;
             db.rollback(beforePurchase);
@@ -247,7 +233,11 @@ class Orders {
 
         String sql = """
             SELECT o.id,
-                   h.name shop,
+                   CASE WHEN o.pooled_sale=1 THEN COALESCE((
+                       SELECT CASE WHEN COUNT(DISTINCT lot.shop_id)>1 THEN 'Multiple shops' ELSE MIN(location.name) END
+                       FROM IMS_SALES_BATCH a JOIN IMS_PRODUCT_BATCH lot ON lot.id=a.batch_id
+                       JOIN IMS_SHOP location ON location.id=lot.shop_id WHERE a.order_id=o.id
+                   ),h.name) ELSE h.name END shop,
                    c.name customer,
                    v.name supplier,
                    a.name recorded_by,
@@ -257,6 +247,7 @@ class Orders {
                    CASE WHEN o.cancelled_at IS NOT NULL THEN 'CANCELLED'
                         WHEN o.received_at IS NULL THEN 'PENDING'
                         WHEN o.kind='PURCHASE' THEN 'RECEIVED' ELSE 'COMPLETED' END status,
+                   o.total + o.discount subtotal,
                    o.total,
                    o.paid,
                    o.total - o.paid balance,
@@ -290,7 +281,7 @@ class Orders {
             ORDER BY o.id DESC
             """;
 
-        var orders = rows(db, sql, kind, customer, customer);
+        var orders = rows(db, sql, kind, customer, user.id());
         if (user.customer()) return orders;
 
         var items = rows(db, """
@@ -330,9 +321,14 @@ class Orders {
         String sql = """
             SELECT o.id,
                    o.kind,
-                   h.name shop,
+                   CASE WHEN o.pooled_sale=1 THEN COALESCE((
+                       SELECT CASE WHEN COUNT(DISTINCT lot.shop_id)>1 THEN 'Multiple shops' ELSE MIN(location.name) END
+                       FROM IMS_SALES_BATCH a JOIN IMS_PRODUCT_BATCH lot ON lot.id=a.batch_id
+                       JOIN IMS_SHOP location ON location.id=lot.shop_id WHERE a.order_id=o.id
+                   ),h.name) ELSE h.name END shop,
                    c.name customer,
                    v.name supplier,
+                   o.total + o.discount subtotal,
                    o.total,
                    o.paid,
                    o.total - o.paid balance,
@@ -362,22 +358,41 @@ class Orders {
             AND (? = 0 OR o.customer_id = ?)
             """;
 
-        var permittedOrders = rows(db, sql, order, kind, customer, customer);
-        if (permittedOrders.isEmpty()) {
-            throw new Problem(404, "Order not found or unavailable.");
-        }
-        Object header = permittedOrders.get(0);
+        Object header = one(db, sql,
+                            order, kind, customer, user.id());
 
 
         // Get products
         String productSql = """
-            SELECT p.name,l.quantity,p.unit,l.unit_price,ROUND(l.quantity*l.unit_price,2) subtotal,l.expiry_date
+            SELECT p.name,l.quantity,COALESCE(l.item_unit,p.unit) unit,l.unit_cost purchase_price,ROUND(l.quantity*l.unit_cost,2) subtotal,
+                   l.sale_price,l.expiry_date,l.units_per_package,l.purchase_stock_alarm low_stock_alert
             FROM IMS_ORDER_ITEMS l JOIN IMS_PRODUCT p ON p.id=l.product_id
             WHERE l.order_id = ?
             ORDER BY p.name
             """;
 
-        Object products = rows(db, productSql, order);
+        Object products = kind.equals("SALE") ? rows(db, """
+            SELECT name,SUM(quantity) quantity,unit,unit_price,SUM(subtotal) subtotal
+            FROM (
+                SELECT p.id,p.name,SUM(a.quantity) quantity,COALESCE(l.item_unit,p.unit) unit,a.sale_price unit_price,
+                       ROUND(SUM(a.quantity)*a.sale_price,2) subtotal
+                FROM IMS_SALES_BATCH a JOIN IMS_PRODUCT p ON p.id=a.product_id
+                JOIN IMS_PRODUCT_BATCH lot ON lot.id=a.batch_id
+                JOIN IMS_ORDER_ITEMS l ON l.order_id=a.order_id AND l.product_id=a.product_id
+                WHERE a.order_id=? AND a.sale_price IS NOT NULL
+                GROUP BY p.id,p.name,COALESCE(l.item_unit,p.unit),a.sale_price,lot.shop_id
+            )
+            GROUP BY id,name,unit,unit_price
+            UNION ALL
+            SELECT p.name,l.quantity,COALESCE(l.item_unit,p.unit) unit,l.unit_price,
+                   COALESCE(l.fifo_total,ROUND(l.quantity*l.unit_price,2)) subtotal
+            FROM IMS_ORDER_ITEMS l JOIN IMS_PRODUCT p ON p.id=l.product_id
+            WHERE l.order_id=? AND NOT EXISTS (
+                SELECT 1 FROM IMS_SALES_BATCH a WHERE a.order_id=l.order_id AND a.product_id=l.product_id
+                AND a.sale_price IS NOT NULL
+            )
+            ORDER BY name,unit_price
+            """, order, order) : rows(db, productSql, order);
 
 
         // Get payments
@@ -407,15 +422,26 @@ class Orders {
                 WHERE o.id=? ORDER BY p.name,p.id
                 """, order));
         }
+        if (kind.equals("SALE")) {
+            result.put("fulfillment",rows(db,"""
+                SELECT s.name shop,p.name product,SUM(a.quantity) quantity,p.unit,a.sale_price unit_price
+                FROM IMS_SALES_BATCH a JOIN IMS_PRODUCT_BATCH lot ON lot.id=a.batch_id
+                JOIN IMS_SHOP s ON s.id=lot.shop_id JOIN IMS_PRODUCT p ON p.id=a.product_id
+                WHERE a.order_id=? AND a.sale_price IS NOT NULL
+                GROUP BY s.id,s.name,p.id,p.name,p.unit,a.sale_price
+                ORDER BY s.name,p.name,a.sale_price
+                """,order));
+        }
         if (kind.equals("SALE") && !user.customer()) {
             result.put("batch_allocations",rows(db,"""
-                SELECT b.batch_id,b.product_id,p.name product,b.quantity,p.unit,b.unit_cost,
-                       v.name supplier,
+                SELECT b.batch_id,b.product_id,p.name product,b.quantity,p.unit,b.unit_cost,b.sale_price,
+                       h.name shop,v.name supplier,
                        b.quantity - NVL((SELECT SUM(r.quantity) FROM IMS_SALE_RETURN r
                           WHERE r.order_id=b.order_id AND r.product_id=b.product_id
                             AND r.batch_id=b.batch_id),0) returnable_quantity
                 FROM IMS_SALES_BATCH b JOIN IMS_PRODUCT p ON p.id=b.product_id
                 JOIN IMS_PRODUCT_BATCH lot ON lot.id=b.batch_id
+                JOIN IMS_SHOP h ON h.id=lot.shop_id
                 LEFT JOIN IMS_SUPPLIER v ON v.id=lot.supplier_id
                 WHERE b.order_id=? ORDER BY p.name,b.batch_id
                 """,order));
@@ -471,47 +497,24 @@ class Orders {
 
             BigDecimal count = number(line, "quantity");
 
-            var alarm = line.get("purchase_stock_alarm") == null ? null : number(line, "purchase_stock_alarm");
-            Inventory.checkCapacity(db, shop, product, count, alarm, "received");
+            Inventory.checkCapacity(db,shop,product,count,
+                line.get("purchase_stock_alarm")==null ? null : number(line,"purchase_stock_alarm"),"received");
             Batches.receive(db,shop,product,count,number(line,"unit_cost"),
                     header.get("supplier_id"),order,
-                    purchaseExpiry((String) line.get("expiry_date")));
-            if (line.get("sale_price") != null)
-                update(db, "UPDATE IMS_PRODUCT_BATCH SET sale_price=? WHERE purchase_order_id=? AND product_id=? AND shop_id=?",
-                    line.get("sale_price"), order, product, shop);
-            if (alarm != null)
-                update(db, "UPDATE IMS_STOCK SET stock_alarm=? WHERE shop_id=? AND product_id=?", alarm, shop, product);
-        }
-
-
-        // Update order
-        String updateSql = """
-            UPDATE IMS_ORDERS
-            SET received_at = SYSDATE,
-                paid = CASE WHEN payment = 'CREDIT' THEN paid ELSE total END
-            WHERE id = ?
-            """;
-
-        update(db, updateSql, order);
-
-        // Record any missing cash payment after receipt, including trigger-created records.
-        if (!"CREDIT".equals(header.get("payment"))) {
-            BigDecimal total = number(header, "total");
-            BigDecimal recorded = number(one(db, """
-                SELECT NVL(SUM(amount), 0) recorded
-                FROM IMS_PAYMENT WHERE order_id = ?
-                """, order), "recorded");
-            BigDecimal missing = total.subtract(recorded);
-            if (missing.signum() < 0) {
-                throw new Problem(409, "Purchase payment records exceed the total.");
-            }
-            if (missing.signum() > 0) {
-                update(db, """
-                    INSERT INTO IMS_PAYMENT (order_id, amount, actor_id)
-                    VALUES (?, ?, ?)
-                    """, order, missing, user.id());
+                    purchaseExpiry((String) line.get("expiry_date")), line.get("sale_price") == null
+                        ? number(one(db, "SELECT GREATEST(price,?) price FROM IMS_PRODUCT WHERE id=?", line.get("unit_cost"), product), "price")
+                        : number(line, "sale_price"));
+            if (line.get("purchase_stock_alarm") != null) {
+                update(db,"UPDATE IMS_STOCK SET stock_alarm=? WHERE shop_id=? AND product_id=?",
+                    line.get("purchase_stock_alarm"),shop,product);
             }
         }
+
+
+        BigDecimal settlement = "CREDIT".equals(header.get("payment")) ? BigDecimal.ZERO
+            : number(header,"total").subtract(number(header,"paid"));
+        if (settlement.signum() > 0) recordPayment(db,order,settlement,user.id());
+        update(db,"UPDATE IMS_ORDERS SET received_at=SYSDATE,paid=paid+? WHERE id=?",settlement,order);
 
         return ok();
     }
@@ -519,8 +522,8 @@ class Orders {
 
     // Pay customer credit
     static Object pay(Connection db, User user, String kind,
-                      Map<String, String> data) throws SQLException {
-        staff(user);
+                      Map<String, String> data)
+                      throws SQLException {
 
         long order = id(data, "id");
 
@@ -538,8 +541,10 @@ class Orders {
             """;
 
         Map<String, Object> header =
-            one(db, sql, kind, order, customer, customer);
+            one(db, sql, kind, order, customer, user.id());
 
+        String request=Integrity.requestId(data);
+        if (Integrity.alreadyRecorded(db,Integrity.Entry.PAYMENT,user.id(),request)) return ok();
         BigDecimal amount = money(data, "amount");
 
         BigDecimal total = number(header, "total");
@@ -573,26 +578,36 @@ class Orders {
         update(db, updateSql, amount, order);
 
 
-        // Save payment
-        String paymentSql = """
-            INSERT INTO IMS_PAYMENT
-            (order_id, amount, actor_id)
-            VALUES (?, ?, ?)
-            """;
-
-        update(db, paymentSql, order, amount, user.id());
+        update(db,"INSERT INTO IMS_PAYMENT(order_id,amount,actor_id,request_id) VALUES(?,?,?,?)",order,amount,user.id(),request);
 
         return ok();
     }
 
 
+    static BigDecimal purchasePayment(String method,BigDecimal amount,BigDecimal total) {
+        if (amount.signum()<0 || amount.compareTo(total)>0)
+            throw new Problem(400,"Paid amount must be between zero and the purchase total.");
+        if ("CASH".equals(method) && amount.signum()>0 && amount.compareTo(total)!=0)
+            throw new Problem(400,"Enter the full total for cash, or choose credit for a partial payment.");
+        return amount;
+    }
+
+    private static void recordPayment(Connection db,long order,BigDecimal amount,long actor) throws SQLException {
+        update(db,"INSERT INTO IMS_PAYMENT(order_id,amount,actor_id) VALUES(?,?,?)",order,amount,actor);
+    }
+
     // Create new sale or purchase
-    static Object create(Connection db, User user,
+    static Map<String,Object> create(Connection db, User user,
                          String kind, Map<String, String> data)
                          throws SQLException {
+        return create(db,user,kind,data,null,null,Map.of());
+    }
+
+    private static Map<String,Object> create(Connection db,User user,String kind,
+                                             Map<String,String> data,String purchaseRequest,String saleRequest,
+                                             Map<Long,List<Batches.Allocation>> pooled) throws SQLException {
 
         boolean sale = kind.equals("SALE");
-        if (!sale || !user.customer()) staff(user);
 
         long shop = id(data,"shop_id");
         if (!sale) one(db,"SELECT id FROM IMS_SHOP WHERE id=? AND active=1",shop);
@@ -616,6 +631,7 @@ class Orders {
                 customer = user.id();
             } else {
                 customer = id(data, "customer_id");
+                one(db,"SELECT id FROM IMS_ACCOUNT WHERE id=? AND role='CUSTOMER' AND active=1",customer);
             }
 
             percent = getDiscount(db, customer);
@@ -624,7 +640,7 @@ class Orders {
                 payment = "CREDIT";
             } else {
                 payment = field(data, "payment");
-                payment = payment.trim().toUpperCase(Locale.ROOT);
+                payment = payment.toUpperCase(Locale.ROOT);
             }
 
 
@@ -632,7 +648,7 @@ class Orders {
             if (!payment.equals("CASH") &&
                 !payment.equals("CREDIT")) {
 
-                throw new Problem(400, "Select Cash or Credit.");
+                throw new IllegalArgumentException();
             }
 
 
@@ -641,15 +657,11 @@ class Orders {
 
                 if (user.customer()) {
 
-                    LocalDate date = LocalDate.now(java.time.ZoneId.of("Asia/Kabul"));
-                    date = date.plusDays(7);
-
-                    due = Date.valueOf(date);
+                    due = Date.valueOf(LocalDate.now(java.time.ZoneId.of("Asia/Kabul")).plusDays(7));
 
                 } else {
 
-                    String date = field(data, "due_date");
-                    due = parseReviewDate(date, "Due date");
+                    due = formDate(data,"due_date");
                     if (due.toLocalDate().isBefore(LocalDate.now(java.time.ZoneId.of("Asia/Kabul")))) {
                         throw new Problem(400, "Due date cannot be in the past.");
                     }
@@ -660,14 +672,12 @@ class Orders {
 
             // Purchase information
             supplier = id(data, "supplier_id");
-            payment = data.getOrDefault("payment", "CASH");
-            if (payment == null) throw new Problem(400, "Select Cash or Credit.");
-            payment = payment.trim().toUpperCase(Locale.ROOT);
+            payment = data.getOrDefault("payment", "CASH").trim().toUpperCase(Locale.ROOT);
             if (!Set.of("CASH", "CREDIT").contains(payment)) {
                 throw new Problem(400, "Select Cash or Credit.");
             }
             if (payment.equals("CREDIT")) {
-                due = parseReviewDate(field(data, "due_date"), "Due date");
+                due = formDate(data,"due_date");
                 if (due.toLocalDate().isBefore(LocalDate.now(java.time.ZoneId.of("Asia/Kabul")))) {
                     throw new Problem(400, "Due date cannot be in the past.");
                 }
@@ -679,48 +689,52 @@ class Orders {
         String sql = """
             INSERT INTO IMS_ORDERS
             (kind, shop_id, supplier_id,
-             customer_id, actor_id, payment, due_date)
+             customer_id, actor_id, payment, due_date, purchase_request_id, sale_request_id, pooled_sale)
 
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
         long order = insert(db, sql,
                             kind, shop, supplier,
                             customer, user.id(),
-                            payment, due);
+                            payment, due, purchaseRequest, saleRequest, pooled.isEmpty() ? null : 1);
 
 
         // Get order products
         Map<Long, String[]> items = getItems(data, sale);
         if (!sale) {
-            for (long product : new TreeSet<>(items.keySet())) Inventory.lock(db, product);
-            Inventory.lockActiveShop(db, shop);
+            for (long product : items.keySet()) Inventory.lock(db,product);
+            Inventory.lockActiveShop(db,shop);
         }
-
 
         // Add products and calculate total
         BigDecimal total = addItems(
-            db, items, order, shop, sale
+            db, items, order, shop, sale, user.customer(), data, pooled
         );
 
         Inventory.lockActiveShop(db, shop);
 
 
+        if (sale && data.containsKey("expected_subtotal")
+            && total.compareTo(decimal(field(data,"expected_subtotal"),"quoted subtotal")) != 0)
+            throw new Problem(409, "FIFO pricing changed. Reopen the cart to review the current subtotal.");
+
         // Calculate discount
-        BigDecimal discount = total.multiply(percent);
-
-        discount = discount.movePointLeft(2);
-
-        discount = discount.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal discount = calculateDiscount(total,percent);
 
         total = total.subtract(discount).setScale(2, RoundingMode.HALF_UP);
+        if (!pooled.isEmpty() && total.compareTo(decimal(field(data,"expected_payable"),"quoted payable amount")) != 0)
+            throw new Problem(409,"The payable amount changed. Review and confirm the cart again.");
 
 
         // Calculate paid amount
         BigDecimal paid = BigDecimal.ZERO;
 
         if (sale && "CASH".equals(payment)) {
+            if (!data.getOrDefault("paid_amount","").isBlank()) purchasePayment(payment,money(data,"paid_amount"),total);
             paid = total;
+        } else if (!data.getOrDefault("paid_amount","").isBlank() && (!sale || !user.customer())) {
+            paid = purchasePayment(payment,money(data,"paid_amount"),total);
         }
 
 
@@ -740,18 +754,7 @@ class Orders {
 
         if (sale && !user.customer()) complete(db,order);
 
-        // Record cash payment
-        if (paid.signum() > 0) {
-
-            String paymentSql = """
-                INSERT INTO IMS_PAYMENT
-                (order_id, amount, actor_id)
-                VALUES (?, ?, ?)
-                """;
-
-            update(db, paymentSql,
-                   order, paid, user.id());
-        }
+        if (paid.signum() > 0) recordPayment(db,order,paid,user.id());
 
 
         // Return result
@@ -761,6 +764,7 @@ class Orders {
         result.put("total", total);
         result.put("discount", discount);
         result.put("paid", paid);
+        result.put("balance", total.subtract(paid));
 
         return result;
     }
@@ -839,7 +843,7 @@ class Orders {
 
             String[] parts = line.strip().split(",", -1);
 
-            if (parts.length != requiredParts && (sale || (parts.length != 4 && parts.length != 7))) {
+            if (parts.length != requiredParts && (sale || (parts.length != 4 && parts.length != 5 && parts.length != 7))) {
 
                 throw new Problem(400,
                     "Check order lines.");
@@ -866,7 +870,7 @@ class Orders {
 
     static Date purchaseExpiry(String value) {
         if (value == null || value.isBlank()) return null;
-        Date expiry = parseReviewDate(value, "Expiry date");
+        Date expiry = formDate(Map.of("expiry_date",value),"expiry_date");
         if (expiry.toLocalDate().isBefore(LocalDate.now(java.time.ZoneId.of("Asia/Kabul")))) {
             throw new Problem(400, "Expiry date cannot be in the past. Remove or replace the expired item.");
         }
@@ -879,7 +883,8 @@ class Orders {
         Map<Long, String[]> items,
         long order,
         long shop,
-        boolean sale) throws SQLException {
+        boolean sale,
+        boolean customer, Map<String, String> data, Map<Long,List<Batches.Allocation>> pooled) throws SQLException {
 
         BigDecimal total = BigDecimal.ZERO;
 
@@ -892,7 +897,7 @@ class Orders {
 
             // Get product information
             String sql = """
-                SELECT price, unit
+                SELECT price, supplier_id, unit
                 FROM IMS_PRODUCT
                 WHERE id = ?
                 AND active = 1
@@ -904,14 +909,19 @@ class Orders {
             BigDecimal count = Inventory.productQuantity((String) row.get("unit"), parts[1]);
             BigDecimal unit;
             BigDecimal cost;
-
+            BigDecimal salePrice = null;
+            BigDecimal subtotal;
+            String fifoQuote = null;
+            List<Batches.Allocation> allocations = List.of();
 
             if (sale) {
 
-                // Product locks serialize competing sale requests for the same product.
-                checkAvailableStock(db, shop, product, order, count);
-                // The current schema uses a global product selling price.
-                unit = number(row, "price");
+                allocations = pooled.isEmpty() ? Batches.quote(db,shop,product,count) : pooled.get(product);
+                fifoQuote = quoteKey(allocations);
+                if (customer && pooled.isEmpty() && !fifoQuote.equals(data.get("quote_" + product)))
+                    throw new Problem(409, "FIFO prices or quantities changed. Review and confirm the cart again.");
+                subtotal = Batches.saleTotal(allocations);
+                unit = subtotal.divide(count, 2, RoundingMode.HALF_UP);
 
                 cost = BigDecimal.ZERO;
 
@@ -922,6 +932,12 @@ class Orders {
                 );
 
                 cost = unit;
+                subtotal = unit.multiply(count).setScale(2,RoundingMode.HALF_UP);
+                if (parts.length >= 5 && !parts[4].isBlank()) {
+                    salePrice = money(Map.of("price", parts[4]), "price");
+                    if (salePrice.compareTo(cost) < 0)
+                        throw new Problem(400, "Selling price must be at least the purchase cost.");
+                }
             }
 
 
@@ -929,32 +945,23 @@ class Orders {
             String insertSql = """
                 INSERT INTO IMS_ORDER_ITEMS
                 (order_id, product_id,
-                 quantity, unit_price, unit_cost, expiry_date)
+                 quantity, unit_price, unit_cost, expiry_date, sale_price, fifo_total, fifo_quote,
+                 purchase_stock_alarm, units_per_package, item_unit)
 
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
 
             Date expiry = !sale && parts.length >= 4 ? purchaseExpiry(parts[3]) : null;
-            if (!sale) {
-                var alarm = parts.length == 7 ? Inventory.stockLimit((String) row.get("unit"), parts[5]) : null;
-                Inventory.checkCapacity(db, shop, product, count, alarm, "received");
-            }
-            update(db, insertSql, order, product, count, unit, cost, expiry);
-            if (!sale && parts.length == 7) {
-                String productUnit = (String) row.get("unit");
-                var salePrice = money(Map.of("price", parts[4]), "price");
-                if (salePrice.compareTo(cost) < 0) throw new Problem(400, "Selling price must be at least purchase cost.");
-                update(db, """
-                    UPDATE IMS_ORDER_ITEMS SET sale_price=?,purchase_stock_alarm=?,units_per_package=?,item_unit=?
-                    WHERE order_id=? AND product_id=?
-                    """, salePrice, Inventory.stockLimit(productUnit, parts[5]),
-                    parts[6].isBlank() ? null : Inventory.productQuantity("kg", parts[6]), productUnit, order, product);
-            }
+            BigDecimal alarm = !sale && parts.length == 7 ? Inventory.stockLimit((String)row.get("unit"),parts[5]) : null;
+            BigDecimal packageSize = !sale && parts.length == 7 && !parts[6].isBlank()
+                ? Inventory.productQuantity("kg",parts[6]) : null;
+            if (!sale) Inventory.checkCapacity(db,shop,product,count,alarm,"ordered");
+            update(db, insertSql, order, product, count, unit, cost, expiry, salePrice,
+                sale ? subtotal : null, fifoQuote, alarm, packageSize, row.get("unit"));
+            if (sale) saveBatchLines(db,order,product,allocations);
 
 
             // Calculate subtotal
-            BigDecimal subtotal =
-                unit.multiply(count);
 
             total = total.add(subtotal);
         }
@@ -962,44 +969,209 @@ class Orders {
         return total;
     }
 
-    // Pending sales act as logical reservations until completed or cancelled.
-    private static void checkAvailableStock(Connection db, long shop, long product,
-                                            long order, BigDecimal quantity) throws SQLException {
-        BigDecimal available = number(one(db, """
-            SELECT NVL((SELECT SUM(quantity) FROM IMS_STOCK
-                        WHERE shop_id = ? AND product_id = ?), 0)
-                 - NVL((SELECT SUM(l.quantity) FROM IMS_ORDER_ITEMS l
-                        JOIN IMS_ORDERS o ON o.id = l.order_id
-                        WHERE o.shop_id = ? AND l.product_id = ?
-                          AND o.kind = 'SALE' AND o.received_at IS NULL
-                          AND o.cancelled_at IS NULL AND o.id <> ?), 0) available
-            FROM dual
-            """, shop, product, shop, product, order), "available");
-        if (quantity.compareTo(available) > 0) {
-            throw new Problem(409, "Insufficient available stock for product " + product + ".");
+    private static void saveBatchLines(Connection db,long order,long product,List<Batches.Allocation> allocations)
+            throws SQLException {
+        update(db,"DELETE FROM IMS_SALES_BATCH WHERE order_id=? AND product_id=?",order,product);
+        for (var allocation : allocations) {
+            update(db,"""
+                INSERT INTO IMS_SALES_BATCH(order_id,product_id,batch_id,quantity,unit_cost,sale_price)
+                VALUES(?,?,?,?,?,?)
+                """,order,product,allocation.id(),allocation.quantity(),allocation.cost(),allocation.price());
         }
+    }
+
+    private static Map<String,Object> findSaleRequest(Connection db,User user,String request) throws SQLException {
+        if (request == null) return null;
+        var existing = rows(db,"SELECT id,total,paid FROM IMS_ORDERS WHERE kind='SALE' AND actor_id=? AND sale_request_id=?",
+            user.id(),request);
+        return existing.isEmpty() ? null : existing.get(0);
+    }
+
+    private static String saleRequest(Map<String,String> data) {
+        return data.containsKey("request_id") ? UUID.fromString(field(data,"request_id")).toString() : null;
+    }
+
+    private static Map<String,Object> createSale(Connection db,User user,Map<String,String> data,
+                                                Map<Long,List<Batches.Allocation>> pooled) throws SQLException {
+        String request = saleRequest(data);
+        var existing = findSaleRequest(db,user,request);
+        if (existing != null) return existing;
+        var save = db.setSavepoint();
+        try {
+            return create(db,user,"SALE",data,null,request,pooled);
+        } catch (SQLException error) {
+            if (request == null || error.getErrorCode()!=1) throw error;
+            db.rollback(save);
+            existing = findSaleRequest(db,user,request);
+            if (existing == null) throw error;
+            return existing;
+        }
+    }
+
+    private static Object customerCheckout(Connection db,User user,Map<String,String> data,boolean checkout)
+            throws SQLException {
+        if (checkout) {
+            var existing = findSaleRequest(db,user,saleRequest(data));
+            if (existing != null) return existing;
+        }
+        var items = getItems(data,true);
+        Map<Long,List<Batches.Allocation>> pooled = new TreeMap<>();
+        List<Map<String,Object>> products = new ArrayList<>();
+        BigDecimal subtotal = BigDecimal.ZERO;
+        for (var item : items.entrySet()) {
+            long product = item.getKey();
+            var quantity = Inventory.productQuantity(db,product,item.getValue()[1]);
+            var allocations = Batches.quoteAcrossShops(db,product,quantity);
+            String quote = checkoutKey(allocations);
+            if (checkout && !quote.equals(data.get("quote_" + product)))
+                throw new Problem(409,"Stock or pricing changed. Reopen the cart to review the updated prices.");
+            pooled.put(product,allocations);
+            BigDecimal amount = Batches.saleTotal(allocations);
+            subtotal = subtotal.add(amount);
+            products.add(Map.of("product_id",product,"subtotal",amount,
+                "prices",priceBreakdown(allocations),"quote",quote));
+        }
+        BigDecimal percent = getDiscount(db,user.id());
+        BigDecimal discount = calculateDiscount(subtotal,percent);
+        BigDecimal payable = subtotal.subtract(discount);
+        if (!checkout) return Map.of("products",products,"subtotal",subtotal,"discount",discount,"payable",payable);
+        if (payable.compareTo(decimal(field(data,"expected_payable"),"quoted payable amount")) != 0)
+            throw new Problem(409,"The payable amount changed. Review and confirm the cart again.");
+
+        var locations = new TreeSet<Long>();
+        for (var plan : pooled.values()) for (var batch : plan) locations.add(batch.shopId());
+        for (long location : locations) Inventory.lockActiveShop(db,location);
+        Map<String,String> order = new HashMap<>(data);
+        long anchor = pooled.values().iterator().next().get(0).shopId();
+        order.put("shop_id",Long.toString(anchor));
+        return createSale(db,user,order,pooled);
+    }
+
+    private static String checkoutKey(List<Batches.Allocation> allocations) {
+        StringBuilder plan = new StringBuilder();
+        for (var batch : allocations) {
+            plan.append(batch.id()).append(':').append(batch.shopId()).append(':')
+                .append(batch.quantity().stripTrailingZeros().toPlainString()).append('@')
+                .append(batch.price().stripTrailingZeros().toPlainString()).append(';');
+        }
+        return UUID.nameUUIDFromBytes(plan.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+    }
+
+    private static Object reviewPrices(Connection db, User user, Map<String, String> data) throws SQLException {
+        long order = id(data, "id");
+        var header = one(db, """
+            SELECT shop_id,paid,NVL(pooled_sale,0) pooled_sale FROM IMS_ORDERS
+            WHERE id=? AND kind='SALE' AND customer_id=?
+            AND received_at IS NULL AND cancelled_at IS NULL FOR UPDATE
+            """, order, user.id());
+        long shop = number(header, "shop_id").longValueExact();
+        boolean accept = "1".equals(data.get("accept"));
+        var items = rows(db, "SELECT i.product_id,i.quantity,p.name product FROM IMS_ORDER_ITEMS i JOIN IMS_PRODUCT p ON p.id=i.product_id WHERE i.order_id=? ORDER BY i.product_id", order);
+        List<Map<String,Object>> products = new ArrayList<>();
+        BigDecimal subtotal = BigDecimal.ZERO;
+        for (var item : items) {
+            long product = number(item, "product_id").longValueExact();
+            BigDecimal quantity = number(item, "quantity");
+            var allocations = number(header,"pooled_sale").intValue() == 1
+                ? Batches.quoteAcrossShops(db,product,quantity) : Batches.quote(db,shop,product,quantity);
+            String quote = quoteKey(allocations);
+            BigDecimal amount = Batches.saleTotal(allocations);
+            subtotal = subtotal.add(amount);
+            String reviewQuote = checkoutKey(allocations);
+            products.add(Map.of("product_id", product, "product", item.get("product"), "prices", priceBreakdown(allocations), "quote", reviewQuote));
+            if (accept) {
+                if (!reviewQuote.equals(data.get("quote_" + product)))
+                    throw new Problem(409, "Stock or prices changed again. Review the order prices before confirming.");
+                update(db, """
+                    UPDATE IMS_ORDER_ITEMS SET unit_price=?,fifo_total=?,fifo_quote=?
+                    WHERE order_id=? AND product_id=?
+                    """, amount.divide(quantity,2,RoundingMode.HALF_UP), amount, quote, order, product);
+                saveBatchLines(db,order,product,allocations);
+            }
+        }
+        BigDecimal discount = calculateDiscount(subtotal,getDiscount(db,user.id()));
+        BigDecimal total = subtotal.subtract(discount);
+        if (accept) {
+            if (total.compareTo(decimal(field(data,"expected_total"),"quoted total")) != 0)
+                throw new Problem(409, "The order total changed. Review the order prices before confirming.");
+            if (total.compareTo(number(header,"paid")) < 0)
+                throw new Problem(409, "The new total is below the amount already paid. Contact an administrator.");
+            update(db,"UPDATE IMS_ORDERS SET total=?,discount=? WHERE id=?",total,discount,order);
+        }
+        return Map.of("products",products,"subtotal",subtotal,"discount",discount,"total",total);
+    }
+
+
+    private static BigDecimal calculateDiscount(BigDecimal subtotal,BigDecimal percent) {
+        return subtotal.multiply(percent).movePointLeft(2).setScale(2,RoundingMode.HALF_UP);
+    }
+
+    private static List<Map<String, Object>> priceBreakdown(List<Batches.Allocation> allocations) {
+        return Batches.priceGroups(allocations).entrySet().stream().map(entry -> Map.<String,Object>of(
+            "unit_price", entry.getKey(), "quantity", entry.getValue().quantity(),
+            "subtotal", entry.getValue().subtotal())).toList();
+    }
+
+    private static String quoteKey(List<Batches.Allocation> allocations) {
+        StringBuilder prices = new StringBuilder();
+        for (var line : priceBreakdown(allocations)) {
+            prices.append(((BigDecimal) line.get("quantity")).stripTrailingZeros().toPlainString())
+                .append('@').append(((BigDecimal) line.get("unit_price")).toPlainString()).append(';');
+        }
+        return UUID.nameUUIDFromBytes(prices.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+    }
+
+    private static boolean matchesPlan(List<Map<String,Object>> planned,List<Batches.Allocation> actual) {
+        if (planned.size() != actual.size()) return false;
+        var ordered = actual.stream().sorted(Comparator.comparingLong(Batches.Allocation::id)).toList();
+        for (int index = 0; index < planned.size(); index++) {
+            var expected = planned.get(index);
+            var batch = ordered.get(index);
+            if (number(expected,"batch_id").longValueExact() != batch.id()
+                || number(expected,"quantity").compareTo(batch.quantity()) != 0
+                || number(expected,"sale_price").compareTo(batch.price()) != 0) return false;
+        }
+        return true;
     }
 
     static Object complete(Connection db,long order) throws SQLException {
         var header = one(db,"""
-            SELECT shop_id,received_at,cancelled_at FROM IMS_ORDERS
+            SELECT shop_id,received_at,cancelled_at,NVL(pooled_sale,0) pooled_sale FROM IMS_ORDERS
             WHERE id=? AND kind='SALE' FOR UPDATE
             """,order);
         if (header.get("received_at") != null || header.get("cancelled_at") != null)
             throw new Problem(409,"Only pending sales can be completed.");
         long shop = number(header,"shop_id").longValueExact();
-        var lines = rows(db,"SELECT product_id,quantity FROM IMS_ORDER_ITEMS WHERE order_id=? ORDER BY product_id",order);
+        var lines = rows(db,"SELECT product_id,quantity,fifo_total,fifo_quote FROM IMS_ORDER_ITEMS WHERE order_id=? ORDER BY product_id",order);
         for (var line : lines) Inventory.lock(db,number(line,"product_id").longValueExact());
-        Inventory.lockActiveShop(db,shop);
+        boolean pooled = number(header,"pooled_sale").intValue() == 1;
+        Set<Long> shops = new TreeSet<>();
+        Map<Long,List<Batches.Allocation>> plans = new TreeMap<>();
+        if (!pooled) shops.add(shop);
         for (var line : lines) {
             long product = number(line,"product_id").longValueExact();
             BigDecimal quantity = number(line,"quantity");
-            checkAvailableStock(db, shop, product, order, quantity);
-            var allocations = Batches.take(db,shop,product,quantity,true);
-            for (var allocation : allocations) {
-                update(db,"INSERT INTO IMS_SALES_BATCH(order_id,product_id,batch_id,quantity,unit_cost) VALUES(?,?,?,?,?)",
-                        order,product,allocation.id(),allocation.quantity(),allocation.cost());
-            }
+            var allocations = pooled ? Batches.quoteAcrossShops(db,product,quantity) : Batches.quote(db,shop,product,quantity);
+            plans.put(product,allocations);
+            for (var batch : allocations) shops.add(batch.shopId());
+            var planned = rows(db,"""
+                SELECT batch_id,quantity,sale_price FROM IMS_SALES_BATCH
+                WHERE order_id=? AND product_id=? AND sale_price IS NOT NULL ORDER BY batch_id
+                """,order,product);
+            if ((!planned.isEmpty() && !matchesPlan(planned,allocations))
+                || (line.get("fifo_quote") != null && !quoteKey(allocations).equals(line.get("fifo_quote")))
+                || (line.get("fifo_total") != null && Batches.saleTotal(allocations).compareTo(number(line,"fifo_total")) != 0))
+                throw new Problem(409,"FIFO prices changed. Ask the customer to review and confirm the current order prices.");
+        }
+        for (long location : shops) Inventory.lockActiveShop(db,location);
+        for (var entry : plans.entrySet()) {
+            long product = entry.getKey();
+            var allocations = entry.getValue();
+            Map<Long,BigDecimal> quantities = new TreeMap<>();
+            for (var batch : allocations) quantities.merge(batch.shopId(),batch.quantity(),BigDecimal::add);
+            for (var location : quantities.entrySet()) Batches.take(db,location.getKey(),product,location.getValue(),true);
+            saveBatchLines(db,order,product,allocations);
+            BigDecimal quantity = quantities.values().stream().reduce(BigDecimal.ZERO,BigDecimal::add);
             var average = Batches.cost(allocations).divide(quantity,2,RoundingMode.HALF_UP);
             update(db,"UPDATE IMS_ORDER_ITEMS SET unit_cost=? WHERE order_id=? AND product_id=?",average,order,product);
         }

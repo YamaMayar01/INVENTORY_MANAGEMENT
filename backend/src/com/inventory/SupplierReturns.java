@@ -38,6 +38,8 @@ final class SupplierReturns {
     }
 
     private static Object record(Connection db, User user, Map<String, String> data) throws SQLException {
+        String request=Integrity.requestId(data);
+        if (Integrity.alreadyRecorded(db,Integrity.Entry.SUPPLIER_RETURN,user.id(),request)) return ok();
         long shop = id(data, "shop_id");
         long batch = id(data, "batch_id");
         String reason = field(data, "reason");
@@ -60,9 +62,9 @@ final class SupplierReturns {
         Inventory.remove(db, shop, product, quantity);
         update(db, "UPDATE IMS_PRODUCT_BATCH SET quantity=quantity-? WHERE id=?", quantity, batch);
         update(db, """
-            INSERT INTO IMS_SUPPLIER_RETURN(batch_id,supplier_id,quantity,unit_cost,reason,actor_id)
-            VALUES(?,?,?,?,?,?)
-            """, batch, stock.get("supplier_id"), quantity, stock.get("unit_cost"), reason, user.id());
+            INSERT INTO IMS_SUPPLIER_RETURN(batch_id,supplier_id,quantity,unit_cost,reason,actor_id,request_id)
+            VALUES(?,?,?,?,?,?,?)
+            """, batch, stock.get("supplier_id"), quantity, stock.get("unit_cost"), reason, user.id(),request);
         return Map.of("message", "Supplier return recorded.");
     }
 }

@@ -9,43 +9,29 @@ import static com.inventory.Server.*;
 
 class Accounts {
 
-    // Validate Password
-    static String password(Map<String, String> data) {
+    // Login, Signup and Logout
+    static Object auth(Connection db, HttpExchange exchange,
+                       String action, Map<String, String> data)
+                       throws SQLException {
 
-        String password = data.getOrDefault("password", "");
+        switch (action) {
 
-        if (password.length() < 8 ||
-            password.length() > 120 ||
-            password.isBlank()) {
+            case "login":
+                return login(db, exchange, data);
 
-            throw new Problem(400,
-                "Password must contain 8 to 120 characters.");
+            case "signup":
+                return signup(db, data);
+
+            case "logout":
+                return logout(exchange);
+
+            case "list":
+                User user = requireUser(db, exchange);
+                return Map.of("role", user.role(), "name", user.name());
+
+            default:
+                return unknown();
         }
-
-        return password;
-    }
-
-    // Create Account
-    static long create(Connection db, String role, Long parent,
-                       Map<String, String> data) throws SQLException {
-
-        String sql = """
-            INSERT INTO IMS_ACCOUNT
-            (role, parent_id, name, username, password,
-             email, phone, address)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """;
-
-        return insert(db, sql,
-            role,
-            parent,
-            field(data, "name"),
-            field(data, "username"),
-            Passwords.hash(password(data)),
-            data.get("email"),
-            data.get("phone"),
-            data.get("address")
-        );
     }
 
     // Login
@@ -142,29 +128,66 @@ class Accounts {
         return ok();
     }
 
-    // Login, Signup and Logout
-    static Object auth(Connection db, HttpExchange exchange,
-                       String action, Map<String, String> data)
-                       throws SQLException {
+    // Validate Password
+    static String password(Map<String, String> data) {
 
-        switch (action) {
+        String password = data.getOrDefault("password", "");
 
-            case "login":
-                return login(db, exchange, data);
+        if (password.length() < 8 ||
+            password.length() > 120 ||
+            password.isBlank()) {
 
-            case "signup":
-                return signup(db, data);
-
-            case "logout":
-                return logout(exchange);
-
-            case "list":
-                User user = requireUser(db, exchange);
-                return Map.of("role", user.role(), "name", user.name());
-
-            default:
-                return unknown();
+            throw new Problem(400,
+                "Password must contain 8 to 120 characters.");
         }
+
+        return password;
+    }
+
+    // Create Account
+    static long create(Connection db, String role, Long parent,
+                       Map<String, String> data) throws SQLException {
+
+        String sql = """
+            INSERT INTO IMS_ACCOUNT
+            (role, parent_id, name, username, password,
+             email, phone, address)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """;
+
+        return insert(db, sql,
+            role,
+            parent,
+            field(data, "name"),
+            field(data, "username"),
+            Passwords.hash(password(data)),
+            Integrity.optionalContact(data,"email"),
+            Integrity.optionalContact(data,"phone"),
+            data.get("address")
+        );
+    }
+
+    // Edit Account
+    static Object edit(Connection db, long accountId,
+                       Map<String, String> data) throws SQLException {
+
+        update(db, """
+            UPDATE IMS_ACCOUNT
+            SET name = ?, email = ?, phone = ?, address = ?
+            WHERE id = ?
+            """,
+            field(data, "name"),
+            Integrity.optionalContact(data,"email"),
+            Integrity.optionalContact(data,"phone"),
+            data.get("address"),
+            accountId
+        );
+
+        if (!data.getOrDefault("password", "").isEmpty()) {
+            setPassword(db, accountId, password(data));
+        }
+
+        return ok();
     }
 
     // Change Password
@@ -179,29 +202,6 @@ class Accounts {
         sessions.entrySet().removeIf(
             s -> s.getValue().id() == accountId
         );
-    }
-
-    // Edit Account
-    static Object edit(Connection db, long accountId,
-                       Map<String, String> data) throws SQLException {
-
-        update(db, """
-            UPDATE IMS_ACCOUNT
-            SET name = ?, email = ?, phone = ?, address = ?
-            WHERE id = ?
-            """,
-            field(data, "name"),
-            data.get("email"),
-            data.get("phone"),
-            data.get("address"),
-            accountId
-        );
-
-        if (!data.getOrDefault("password", "").isEmpty()) {
-            setPassword(db, accountId, password(data));
-        }
-
-        return ok();
     }
 
     // Deactivate Account

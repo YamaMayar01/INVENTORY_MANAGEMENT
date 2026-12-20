@@ -11,7 +11,7 @@ const titles = {
     batches: "Product Batches", transfers: "Stock Transfers", expenses: "Expenses", payroll: "Payroll"
 };
 const moneyColumns = new Set([
-    "price", "cost", "unit_price", "subtotal", "total", "paid", "balance", "amount",
+    "price", "cost", "purchase_price", "sale_price", "unit_price", "subtotal", "total", "paid", "balance", "amount",
     "loss", "damage", "revenue", "cost_of_sold_items", "gross_profit", "total_expenses", "net_profit",
     "net_loss", "net", "gross", "purchases", "unit_cost", "operating_expenses", "expenses"
 ]);
@@ -24,17 +24,67 @@ const filters = { q: "", category: "", period: "day" };
 const warehouseFilters = { q: "", category: "", status: "" };
 const cart = new Map();
 
-// Create elements using textContent rather than injecting HTML.
+const actionIcons = [
+    [/^search$/i, "search"],
+    [/^save\b/i, "save"],
+    [/^(add|create)\b/i, "add"],
+    [/^edit\b/i, "edit"],
+    [/^delete\b/i, "delete"],
+    [/^(remove|cancel|close)\b/i, "close"],
+    [/^(confirm|complete|place order|set as warehouse)\b/i, "check"],
+    [/^back\b/i, "back"],
+    [/^(view details|review|choose quantity)\b/i, "view"],
+    [/^(restock|purchase a new product)\b/i, "stock"],
+    [/^buy only\b/i, "cart"],
+    [/^mark sent\b/i, "send"],
+    [/^(daily|monthly|yearly)$/i, "calendar"]
+];
+
 function node(tag, text, className) {
     const element = document.createElement(tag);
     if (text !== undefined) element.textContent = text;
     if (className) element.className = className;
+    if (tag === "button" && text && !element.classList.contains("link")) {
+        const icon = actionIcons.find(([pattern]) => pattern.test(text));
+        if (icon) element.dataset.actionIcon = icon[1];
+    }
+    if (typeof text === "string" && !element.classList.contains("link")
+        && /^(button|h[1-6]|label|p|span|small|strong|summary|th|li|dt)$/.test(tag)) {
+        if (element.firstChild) window.imsI18n?.updateText(element.firstChild, text);
+    }
     return element;
 }
 
-// Run one asynchronous button action at a time and report errors.
-function button(text, action, className) {
+function quantityDisplay(quantity, unit) {
+    return { quantity, unit };
+}
+
+function plainLabelArgument(value) {
+    if (value && typeof value === "object" && "quantity" in value) return value.quantity + " " + value.unit;
+    return String(value?.orderItem ?? value?.ui ?? value);
+}
+
+function labelText(element, text, ...values) {
+    if (window.imsI18n) window.imsI18n.label(element, text, values);
+    else element.textContent = text.replace(/\{(\d+)\}/g, (token, index) =>
+        index in values ? plainLabelArgument(values[index]) : token);
+}
+
+function localizeCaption(text, caption, ...values) {
+    if (window.imsI18n) window.imsI18n.updateText(text, caption, values);
+    else text.textContent = caption.replace(/\{(\d+)\}/g, (token, index) =>
+        index in values ? plainLabelArgument(values[index]) : token);
+}
+
+function localizedOption(label, value) {
+    const option = new Option(label, value);
+    if (option.firstChild) window.imsI18n?.updateText(option.firstChild, label);
+    return option;
+}
+
+function button(text, action, className, translateLink = false) {
     const element = node("button", text, className);
+    if (translateLink) labelText(element, text);
     element.type = "button";
     element.addEventListener("click", async () => {
         element.disabled = true;
@@ -54,8 +104,8 @@ function showError(error) {
         location.href = "/";
         return;
     }
-    byId("status").textContent = error.message;
-    if (detail.open) byId("dialogStatus").textContent = error.message;
+    labelText(byId("status"), error.message);
+    if (detail.open) labelText(byId("dialogStatus"), error.message);
 }
 
 function heading(key) {
@@ -64,28 +114,49 @@ function heading(key) {
 
 function display(key, value) {
     if (value == null) return "—";
-    if (key === "discount" && ["discounts", "notifications"].includes(activeTab)) return value + "%";
-    return moneyColumns.has(key) || key === "discount" ? value + " AFG" : String(value);
+    if (key === "discount" && activeTab === "discounts") return value + "%";
+    if (key === "discount" && activeTab === "notifications") return value + "%";
+    if (!moneyColumns.has(key) && key !== "discount") return String(value);
+    const amount = String(value);
+    return /\sAF[NG]$/.test(amount) ? amount.replace(/AFG$/, "AFN") : amount + " AFN";
 }
 
-// Render tables, optional actions, and stock status indicators.
 function table(parent, rows, actions = {}, hidden = []) {
     if (!rows.length) {
         parent.append(node("p", "No records found.", "empty"));
         return;
     }
     const keys = Object.keys(rows[0]).filter((key) => !hidden.includes(key));
-    const wrap = node("div", undefined, "table-wrap");
+    const wrap = node("div", undefined, actions.tableClass ? "table-wrap " + actions.tableClass : "table-wrap");
+    if (actions.tableClass) {
+        wrap.tabIndex=0;
+        wrap.setAttribute("aria-label", actions.tableLabel ?? "Warehouse Inventory. Scroll horizontally to view all columns.");
+    }
     const grid = node("table");
-    const head = grid.createTHead().insertRow();
+    const header = grid.createTHead();
+    const head = header.insertRow();
+    if (actions.stacked) {
+        grid.setAttribute("role", "table");
+        header.setAttribute("role", "rowgroup");
+        head.setAttribute("role", "row");
+    }
     for (const key of keys) head.append(node("th", heading(key)));
     if (actions.addStock) head.append(node("th", "Stock Transfer"));
     if (actions.buttons) head.append(node("th", "Actions"));
     const body = grid.createTBody();
+    if (actions.stacked) {
+        body.setAttribute("role", "rowgroup");
+        for (const column of head.cells) column.setAttribute("role", "columnheader");
+    }
     for (const row of rows) {
         const line = body.insertRow();
+        if (actions.stacked) line.setAttribute("role", "row");
         for (const key of keys) {
             const cell = line.insertCell();
+            if (moneyColumns.has(key) || /^(?:id|order_id|product_id|batch_id|phone|email)$/.test(key)) {
+                cell.classList.add("numeric-value");
+            }
+            if (actions.stacked) cell.dataset.label = heading(key);
             const custom = actions.cell?.(key, row);
             if (custom) cell.append(custom);
             else if (actions.key === key) cell.append(button(display(key, row[key]), () => actions.open(row), "link"));
@@ -97,7 +168,12 @@ function table(parent, rows, actions = {}, hidden = []) {
                     const color = marked ? (status === "Low stock" ? "stock-low" : "stock-warning")
                         : key === "stock_status" && status === "In stock" ? "stock-available" : undefined;
                     const item = node("div");
-                    item.append(node("span", display(key, value), color ? "stock-badge " + color : undefined));
+                    const entry = node(key === "items_purchased" ? "bdi" : "span", undefined,
+                        color ? "stock-badge " + color : undefined);
+                    if (key === "items_purchased") labelText(entry, "{0}", { orderItem: value });
+                    else if (key === "stock_status") labelText(entry, display(key, value));
+                    else entry.textContent = display(key, value);
+                    item.append(entry);
                     cell.append(item);
                 });
             } else {
@@ -106,11 +182,28 @@ function table(parent, rows, actions = {}, hidden = []) {
                 const color = warning ? "stock-warning"
                     : key === "stock_status" && row.stock_status === "In stock" ? "stock-available" : "";
                 if (color) cell.append(node("span", display(key, row[key]), "stock-badge " + color));
+                else if (["status", "stock_status", "payment", "payment_status", "due_status", "type", "kind", "unit"].includes(key)
+                    || ["maximum_stock", "remaining_capacity", "max_quantity"].includes(key) && row[key] === "Unlimited"
+                    || key === "details" && row.type === "Payment") labelText(cell, display(key, row[key]));
                 else cell.textContent = display(key, row[key]);
             }
         }
         if (actions.addStock) line.insertCell().append(actions.addStock(row));
-        if (actions.buttons) line.insertCell().append(...actions.buttons(row));
+        if (actions.buttons) {
+            const cell = line.insertCell();
+            if (actions.stacked) cell.dataset.label = "Actions";
+            cell.append(...actions.buttons(row));
+        }
+        if (actions.stacked) {
+            for (const cell of line.cells) {
+                cell.setAttribute("role", "cell");
+                const label = node("span", cell.dataset.label, "compact-cell-label");
+                label.setAttribute("aria-hidden", "true");
+                const value = node("div", undefined, "compact-cell-value");
+                value.append(...cell.childNodes);
+                cell.append(label, value);
+            }
+        }
     }
     wrap.append(grid);
     parent.append(wrap);
@@ -192,10 +285,13 @@ function categorySelect(definition, value) {
     let parent = children.has(selectedId) && selected ? selectedId : String(selected?.parent_id ?? "");
     function show(selection = "") {
         const current = categories.get(parent);
-        field.replaceChildren(new Option(current ? "Choose under " + label(current) : definition.placeholder, ""));
+        const prompt = localizedOption(definition.placeholder, "");
+        if (current) labelText(prompt, "Choose under {0}", label(current));
+        field.replaceChildren(prompt);
         if (current) {
-            field.append(new Option("‹ Back", "back"),
-                new Option("Select " + label(current), parent));
+            const selectCurrent = new Option("", parent);
+            labelText(selectCurrent, "Select {0}", label(current));
+            field.append(localizedOption("Back", "back"), selectCurrent);
         }
         for (const category of children.get(parent) ?? []) {
             const id = String(category.id);
@@ -219,16 +315,17 @@ function categorySelect(definition, value) {
     return field;
 }
 
+
 function input(key, definition, value) {
-    if (definition?.categoryPicker) {
-        const field = categorySelect(definition, value);
-        field.name = key;
-        return field;
-    }
     let field;
-    if (Array.isArray(definition)) {
+    if (definition?.categoryPicker) {
+        field = categorySelect(definition, value);
+    } else if (Array.isArray(definition)) {
         field = node("select");
-        for (const [value, label] of definition) field.append(new Option(label, value));
+        for (const [value, label] of definition) {
+            const isRecord = value !== "" && typeof label === "string" && /^\d+$/.test(String(value));
+            field.append(isRecord ? new Option(label, value) : localizedOption(label, value));
+        }
     } else {
         field = node("input");
         field.type = definition === "money" || definition === "integer" ? "number" : definition;
@@ -248,14 +345,13 @@ function fieldLabel(key) {
     return heading(key.replace(/_id$/, ""));
 }
 
-// Build forms from field definitions and submit their values.
 function form(parent, title, definitions, submit, values = {}, optional = [], extra) {
     const box = card(parent, title);
     const element = node("form");
     for (const [key, definition] of Object.entries(definitions)) {
         const label = node("label", fieldLabel(key));
-        const field = input(key, definition);
-        if (values[key] != null) field.value = definition === "date" ? String(values[key]).slice(0, 10) : values[key];
+        const field = input(key, definition, values[key]);
+        if (!definition?.categoryPicker && values[key] != null) field.value = definition === "date" ? String(values[key]).slice(0, 10) : values[key];
         field.required = !optional.includes(key);
         if (key === "password" || key === "confirm_password") field.autocomplete = "new-password";
         label.append(field);
@@ -274,7 +370,7 @@ function form(parent, title, definitions, submit, values = {}, optional = [], ex
         try {
             await submit(Object.fromEntries(new FormData(element)), element);
         } catch (error) {
-            feedback.textContent = error.message;
+            labelText(feedback, error.message);
             showError(error);
         } finally {
             save.disabled = false;
@@ -284,13 +380,12 @@ function form(parent, title, definitions, submit, values = {}, optional = [], ex
     return element;
 }
 
-// Send a write request and refresh the current view when requested.
 async function mutate(path, data, refresh = true) {
     const result = await request(path, data);
     if (refresh) {
         if (detail.open) detail.close();
         await load(activeTab);
-        byId("status").textContent = result.loss != null ? "Recorded loss: " + result.loss + " AFG" : (result.message || "Saved.");
+        labelText(byId("status"), result.loss != null ? "Recorded loss: {0}" : (result.message || "Saved."), result.loss + " AFG");
     }
     return result;
 }
@@ -316,14 +411,13 @@ function search(parent, placeholder) {
     parent.append(row);
 }
 
-// Handle customer profile and staff account administration.
 async function accounts(tab, rows) {
     if (user.role === "CUSTOMER") {
         form(content, "My profile", { ...accountEdit, password: "password" }, (data) => mutate("customers/edit", data), rows[0], ["password"]);
         return;
     }
-    const isCustomerTab = tab === "customers";
-    const salaryFields = isCustomerTab ? {} : { monthly_salary: "money" };
+    const staff = tab !== "customers";
+    const salaryFields = staff ? { monthly_salary: "money" } : {};
     const salaryCell = (key, row) => key === "monthly_salary"
         ? node("span", row.monthly_salary == null ? "Not set" : Number(row.monthly_salary).toLocaleString("en") + " AFN")
         : null;
@@ -331,12 +425,12 @@ async function accounts(tab, rows) {
     search(box, "Search by name");
     const preview = async (row) => {
         const result = await request(tab + "/detail?id=" + row.id);
-        if (!isCustomerTab && !Object.hasOwn(result, "monthly_salary")) {
+        if (staff && !Object.hasOwn(result, "monthly_salary")) {
             throw new Error("Restart the Java server with START.bat and open its printed address to view or edit salaries.");
         }
         const body = openDetail(result.name);
         table(card(body), [result], { cell: salaryCell }, ["parent_id"]);
-        if (isCustomerTab) {
+        if (tab === "customers") {
             const history = await request("customers/history?id=" + row.id);
             sections(body, history);
             reportActions(body, "Customer purchase history " + result.name, history);
@@ -366,7 +460,6 @@ async function accounts(tab, rows) {
         {}, ["email", "phone", "address"]);
 }
 
-// Build search, category, shop and stock-status filters.
 function productFilters(parent) {
     const bar = node("form", undefined, "product-filters");
     const query = input("q", "search");
@@ -375,33 +468,20 @@ function productFilters(parent) {
     query.setAttribute("aria-label", "Search products");
 
     const addFilter = (name, label, values) => {
-        const labelElement = node("label", label);
-        const select = input(name, values);
-        select.value = String(filters[name] ?? "");
+        const fieldLabel = node("label", label);
+        const select = input(name, values, filters[name]);
+        if (!values.categoryPicker) select.value = String(filters[name] ?? "");
         select.addEventListener("change", () => bar.requestSubmit());
-        labelElement.append(select);
-        bar.append(labelElement);
+        fieldLabel.append(select);
+        bar.append(fieldLabel);
     };
-
-    const categories = [];
-    const appendCategories = (parentId, depth) => {
-        for (const category of options.categories.filter(item => item.parent_id == parentId)) {
-            categories.push([category.id, "\u00a0\u00a0".repeat(depth) + category.name]);
-            appendCategories(category.id, depth + 1);
-        }
-    };
-    appendCategories(null, 0);
 
     const searchButton = node("button", "Search");
     searchButton.type = "submit";
     const searchGroup = node("div", undefined, "product-search");
-    const clear = button("Clear filters", () => {
-        Object.assign(filters, { q: "", category: "", shop: "", stockStatus: "" });
-        load("products");
-    });
-    searchGroup.append(query, searchButton, clear);
+    searchGroup.append(query, searchButton);
     bar.append(searchGroup);
-    addFilter("category", "Category", [["", "All categories"], ...categories]);
+    addFilter("category", "Category", categoryPicker("All categories"));
     addFilter("shop", "Shop", [["", "All shops"],
         ...choices(options.shops.filter(shop => Number(shop.warehouse) === 0))]);
     if (user.role !== "CUSTOMER") addFilter("stockStatus", "Status", [
@@ -410,14 +490,20 @@ function productFilters(parent) {
     ]);
     bar.addEventListener("submit", event => {
         event.preventDefault();
-        Object.assign(filters, Object.fromEntries(new FormData(bar)), { q: query.value.trim() });
+        Object.assign(filters, Object.fromEntries(new FormData(bar)));
         load("products");
     });
     parent.append(bar);
 }
 
-// Combine product and location stock records without changing stock rules.
-function productStockRows(records, stocks, shopId) {
+function stockLocationStatus(location) {
+    const quantity = Number(location.quantity);
+    if (quantity === 0) return "Out of stock";
+    if (Number(location.sellable_quantity) === 0) return "Not sellable";
+    return location.alarm != null && quantity <= Number(location.alarm) ? "Low stock" : "In stock";
+}
+
+function productStockRows(records, stocks, shopId, includeWarehouse = false) {
     const byProduct = new Map();
     for (const stock of stocks) {
         const id = String(stock.product_id);
@@ -431,13 +517,15 @@ function productStockRows(records, stocks, shopId) {
             Number(location.warehouse) === 1 && Number(location.quantity) > 0);
         const hasRetailStock = warehouseStock.some(location =>
             Number(location.warehouse) === 0 && Number(location.quantity) > 0);
-        if (hasWarehouseStock && !hasRetailStock) return [];
-        const stockLocations = warehouseStock.filter(location => Number(location.warehouse) === 0
+        if (!includeWarehouse && hasWarehouseStock && !hasRetailStock) return [];
+        const stockLocations = warehouseStock.filter(location => (includeWarehouse || Number(location.warehouse) === 0)
             && (!shopId || String(location.shop_id) === String(shopId)));
         if (shopId && !stockLocations.length) return [];
-        const inventoryQuantity = stockLocations.reduce((sum, location) => sum + Number(location.quantity), 0);
-        const prices = (stockLocations.length ? stockLocations : [product])
-            .map(location => Number(location.price ?? product.price));
+        const inventoryLocations = stockLocations;
+        const inventoryQuantity = inventoryLocations.reduce((sum, location) => sum + Number(location.quantity), 0);
+        const prices = stockLocations.flatMap(location =>
+            [location.minimum_sale_price, location.maximum_sale_price].filter(price => price != null).map(Number));
+        if (!prices.length) prices.push(Number(product.price));
         const minimum = Math.min(...prices);
         const maximum = Math.max(...prices);
         return [{
@@ -448,26 +536,20 @@ function productStockRows(records, stocks, shopId) {
             supplier: product.supplier,
             purchase_cost: currency.format(Number(product.cost)) + " AFN",
             sale_price: currency.format(minimum) + (minimum === maximum ? "" : "–" + currency.format(maximum)) + " AFN",
-            stock: inventoryQuantity,
+            stock: stockLocations.reduce((total, location) => total + Number(location.quantity), 0),
             total_inventory: inventoryQuantity,
             sellable: stockLocations.reduce((total, location) => total + Number(location.sellable_quantity), 0),
             shop: stockLocations.map(location => location.shop),
             stock_at_shop: stockLocations.map(location => location.quantity),
             sellable_at_shop: stockLocations.map(location => location.sellable_quantity),
             alarm_at_shop: stockLocations.map(location => location.alarm ?? "Not set"),
-            stock_status: stockLocations.map(location => {
-                const quantity = Number(location.quantity);
-                if (quantity === 0) return "Out of stock";
-                if (Number(location.sellable_quantity) === 0) return "Not sellable";
-                return location.alarm != null && quantity <= Number(location.alarm) ? "Low stock" : "In stock";
-            }),
+            stock_status: stockLocations.map(stockLocationStatus),
             maximum_quantity: stockLocations.map(location => location.max_quantity ?? "Not set"),
             item: { ...product, warehouse_stock: warehouseStock, stock_locations: stockLocations }
         }];
     });
 }
 
-// Prepare transfers, purchases or approved stock corrections.
 function addStockButton(row) {
     return button("Restock", async () => {
         const current = await request("inventory/list");
@@ -500,6 +582,7 @@ function addStockButton(row) {
             ?? shops.find(shop => row.stock_locations.some(stock => String(stock.shop_id) === String(shop.id)))
             ?? shops.find(shop => Number(shop.warehouse) === 0) ?? shops[0];
 
+        const submitTransfer = transactionSubmit("transfers/add");
         const editor = form(controls, "Stock Movement", {
             target_shop: choices(shops),
             method: methods,
@@ -522,18 +605,18 @@ function addStockButton(row) {
                 });
                 return;
             }
-            await mutate("transfers/add", {
+            await submitTransfer({
                 shop_id: selected.slice("location:".length),
                 target_shop: target, product_id: row.id,
                 quantity: data.quantity, reason: data.reason ?? "", notes: data.notes
             }, false);
             detail.close();
             await load("transfers");
-            byId("status").textContent = "Transfer saved. Select Complete transfer to move the stock.";
+            labelText(byId("status"), "Transfer saved. Select Complete transfer to move the stock.");
         }, { target_shop: destination?.id }, ["notes"]);
         const { target_shop: target, method, quantity, reason, notes } = editor.elements;
-        target.closest("label").firstChild.textContent = "Destination";
-        method.closest("label").firstChild.textContent = "Stock source or correction";
+        localizeCaption(target.closest("label").firstChild, "Destination");
+        localizeCaption(method.closest("label").firstChild, "Stock source or correction");
         reason.maxLength = 120;
         notes.maxLength = 400;
         const submit = editor.querySelector('button[type="submit"]');
@@ -555,7 +638,7 @@ function addStockButton(row) {
                 ]),
                 ...(adding ? [["purchase", "New Purchase"]] : [])
             ];
-            method.closest("label").firstChild.textContent = "Stock Source";
+            localizeCaption(method.closest("label").firstChild, "Stock Source");
             const selectedMethod = method.value;
             method.replaceChildren(...sourceMethods.map(([key, label]) => new Option(label, key)));
             if (sourceMethods.some(([key]) => key === selectedMethod)) method.value = selectedMethod;
@@ -568,7 +651,7 @@ function addStockButton(row) {
             showField(reason, correction);
             showField(notes, transfer);
             quantityUnit(quantity, unit);
-            quantity.closest("label").firstChild.textContent = (transfer ? "Transfer Quantity" : "Quantity") + " (" + unit + ")";
+            localizeCaption(quantity.closest("label").firstChild, (transfer ? "Transfer Quantity" : "Quantity") + " (" + unit + ")");
             const sourceStock = amountAt(sourceId);
             const targetStock = amountAt(target.value);
             const count = Number(quantity.value);
@@ -586,17 +669,18 @@ function addStockButton(row) {
                 stockTotals.append(metric);
             }
             const maxStock = byLocation.get(target.value)?.max_quantity;
+            const reduction = count;
             let error = "";
             if (transfer && !sourceId) error = "Choose a source location.";
             else if (transfer && sourceStock <= 0) error = "No stock is available at this source.";
             else if (transfer && count > sourceStock) error = "Quantity exceeds available source stock.";
             else if (transfer && maxStock != null && targetStock + count > Number(maxStock))
-                error = "This transfer would exceed the destination stock limit.";
-            else if (correction && quantity.value && (count <= 0 || count > targetStock))
+                error = "Only " + amountLabel(Math.max(0, Number(maxStock) - targetStock)) + " can be transferred to this location.";
+            else if (correction && quantity.value && (reduction <= 0 || reduction > targetStock))
                 error = "Use a transfer or purchase for increases. A correction must reduce the recorded stock.";
             quantity.setCustomValidity(error);
             submit.disabled = Boolean(error);
-            submit.textContent = purchase ? "Create Purchase Order" : correction ? "Confirm correction" : "Update Stock";
+            labelText(submit, purchase ? "Create Purchase Order" : correction ? "Confirm correction" : "Update Stock");
             availability.textContent = error || (transfer ? "Available at source: " + amountLabel(sourceStock)
                 : purchase ? "Stock is added when the purchase order is received."
                 : "Current stock: " + amountLabel(targetStock));
@@ -604,7 +688,7 @@ function addStockButton(row) {
             preview.replaceChildren(node("h2", "Stock Preview"));
 
             const valid = !error && !purchase && quantity.value && quantity.validity.valid && target.value;
-            const change = valid ? (transfer ? count : -count) : 0;
+            const change = valid ? (transfer ? count : -reduction) : 0;
             const nameOf = id => shops.find(shop => String(shop.id) === id)?.name ?? "—";
             const delta = value => value === 0 ? "—" : (value > 0 ? "+" : "") + amountLabel(value);
             const previewRows = [];
@@ -647,18 +731,65 @@ function addStockButton(row) {
     }, "add-stock-button");
 }
 
-// Sum either warehouse or retail stock.
 function quantityAtLocations(locations, warehouse) {
     return locations.filter(location => (Number(location.warehouse) === 1) === warehouse)
         .reduce((sum, location) => sum + Number(location.quantity), 0);
 }
 
+function batchTable(parent,batches,columns = batch => batch) {
+    const filters = node("div", undefined, "toolbar");
+    const results = node("div");
+    parent.append(filters,results);
+    const inStock = batches.filter(batch => Number(batch.quantity)>0);
+    const depleted = batches.filter(batch => Number(batch.quantity)===0);
+    const tabs = [["In Stock",inStock],["Depleted",depleted],["All Batches",batches]];
+    const buttons = tabs.map(([label,list]) => button(label + " (" + list.length + ")",() => show(list)));
+    function show(list) {
+        buttons.forEach((control,index) => control.classList.toggle("primary",tabs[index][1] === list));
+        results.replaceChildren();
+        table(results,list.map(batch => ({
+            ...columns(batch), batch_status: Number(batch.quantity)>0 ? "In Stock" : "Depleted"
+        })),{},["shop_id","warehouse","sale_eligible"]);
+    }
+    filters.append(...buttons);
+    show(inStock);
+}
+
+
 function inventoryMetrics(parent, values) {
     const grid = node("div", undefined, "cards product-metrics");
-    for (const [label, value] of values) {
+    for (const [label, value, trend, trendLabel = "Revenue change from the preceding day"] of values) {
         const tile = card(grid);
         const metric = node("div", undefined, "product-metric-label");
-        metric.append(node("span", label), node("strong", String(value)));
+        const amount = node("strong");
+        if (Array.isArray(value)) {
+            amount.classList.add("metric-units");
+            for (const unitTotal of value) {
+                const entry = node("bdi");
+                labelText(entry, "{0}", unitTotal);
+                amount.append(entry);
+            }
+        } else if (value && typeof value === "object" && "quantity" in value) {
+            const entry = node("bdi");
+            labelText(entry, "{0}", value);
+            amount.append(entry);
+        } else {
+            amount.textContent = String(value);
+        }
+        const icon = node("span", undefined, "metric-icon");
+        icon.setAttribute("aria-hidden", "true");
+        const copy = node("div", undefined, "metric-copy");
+        const valueGroup = node("div", undefined, "metric-values");
+        valueGroup.append(amount);
+        copy.append(node("span", label), valueGroup);
+        metric.append(icon, copy);
+        if (Number.isFinite(trend)) {
+            const direction = trend < 0 ? "down" : "up";
+            const badge = node("span", (trend < 0 ? "−" : "+") + Math.abs(trend).toLocaleString("en", { maximumFractionDigits: 1 }) + "%", "metric-trend " + direction);
+            badge.title = trendLabel;
+            badge.setAttribute("aria-label", badge.textContent + " · " + trendLabel);
+            valueGroup.append(badge);
+        }
         tile.append(metric);
     }
     parent.append(grid);
@@ -670,16 +801,49 @@ function productAvailability(row) {
     return row.stock_status.includes("Low stock") ? "Low stock" : "In stock";
 }
 
-// Render product summaries, catalog details, settings and customer actions.
+function positionProductActions(menu, trigger) {
+    const bounds = trigger.getBoundingClientRect();
+    const { clientWidth: width, clientHeight: height } = document.documentElement;
+    if (bounds.bottom <= 0 || bounds.top >= height || bounds.right <= 0 || bounds.left >= width) {
+        menu.hidePopover();
+        return;
+    }
+
+    const edge = 8;
+    const gap = 6;
+    const below = height - bounds.bottom - gap - edge;
+    const above = bounds.top - gap - edge;
+    // Measure natural height up to the viewport limit before choosing a side.
+    menu.style.maxHeight = "";
+    const openBelow = menu.offsetHeight <= below || below >= above;
+    menu.style.maxHeight = Math.max(0, openBelow ? below : above) + "px";
+    const left = Math.max(edge, Math.min(bounds.right - menu.offsetWidth, width - menu.offsetWidth - edge));
+    const top = openBelow ? bounds.bottom + gap : bounds.top - gap - menu.offsetHeight;
+    menu.style.left = left + "px";
+    menu.style.top = Math.max(edge, top) + "px";
+    menu.dataset.positioned = "";
+}
+
+function updateOpenProductActions(event) {
+    const menu = document.querySelector(".product-flyout:popover-open");
+    if (!menu || event.target instanceof Node && menu.contains(event.target)) return;
+    const trigger = document.getElementById(menu.id + "-trigger");
+    if (trigger) positionProductActions(menu, trigger);
+}
+
+window.addEventListener("resize", updateOpenProductActions);
+document.addEventListener("scroll", updateOpenProductActions, true);
+document.addEventListener("ims:languagechange", updateOpenProductActions);
+
 function products(rows, summaryRows = rows) {
     if (user.role !== "CUSTOMER") {
         const byUnit = new Map();
         for (const row of summaryRows) byUnit.set(row.unit, (byUnit.get(row.unit) ?? 0) + row.stock);
         const shopStock = [...byUnit].filter(([, value]) => value > 0)
-            .map(([unit, value]) => value.toLocaleString("en", { maximumFractionDigits: 3 }) + " " + unit);
+            .map(([unit, value]) => quantityDisplay(value.toLocaleString("en", { maximumFractionDigits: 3 }), unit));
         inventoryMetrics(content, [
-            ["Total Products", summaryRows.length], ["Shop Stock", shopStock.join(" · ") || "0"],
-            ["Low Stock", summaryRows.filter(row => productAvailability(row) === "Low stock").length],
+            ["Total Products", summaryRows.length], ["Shop Stock", shopStock.length ? shopStock : "0"],
+            ["Low Stock (Shops)", summaryRows.filter(row => productAvailability(row) === "Low stock").length],
             ["Out of Stock", summaryRows.filter(row => productAvailability(row) === "Out of stock").length]
         ]);
     }
@@ -687,110 +851,146 @@ function products(rows, summaryRows = rows) {
     productFilters(box);
     if (user.role !== "CUSTOMER") box.classList.add("product-list");
     if (user.role === "CUSTOMER") {
-        table(box, rows, { buttons: (row) => {
-            const available = () => roundCartQuantity(Number(row.quantity) - (cart.get(row.id)?.count ?? 0));
-            return [cartQuantityAction(row, "Add to cart", available, amount => {
-                if (cart.size && cart.values().next().value.shop_id !== row.shop_id)
-                    throw new Error("Place a separate order for each shop.");
-                const count = roundCartQuantity((cart.get(row.id)?.count ?? 0) + amount);
-                cart.set(row.id, { ...row, count });
-                byId("status").textContent = amount + " " + (row.unit ?? "pcs") + " added to cart.";
-                updateCartLabel();
-            })];
-        } }, ["id", "shop_id"]);
+        table(box, rows, { buttons: row => [button("Choose quantity", () => openCustomerPurchase(row))] },
+            ["id", "active_quantity"]);
         return;
     }
-    const fields = {
-        name: "text", category_id: choices(options.categories), supplier_id: choices(options.suppliers),
-        cost: "money", price: "money", alarm: "integer"
-    };
+
     async function openProduct(row, initialView = "Batches") {
         const item = row.item;
         const requestVersion = version;
-        const batches = await request("batches/list?" + new URLSearchParams({ product_id: item.id }));
+        const query = new URLSearchParams({ product_id:item.id });
+        const [batches,locationDetails] = await Promise.all([
+            request("batches/list?" + query),request("inventory/detail?" + query)
+        ]);
         if (requestVersion !== version) return;
 
         content.replaceChildren();
-        byId("title").textContent = "Product Details";
+        document.body.classList.add("showing-product");
+        labelText(byId("title"), "Product Details");
+        const currentPage = byId("page-context").querySelector("[aria-current]");
+        if (currentPage) labelText(currentPage, "Product Details");
 
         const header = card(content);
         header.append(button("Back to Products", () => load("products")), node("h2", item.name),
             node("p", "Category: " + row.category + " · Unit: " + row.unit + " · " + row.status));
         const locations = item.warehouse_stock;
-        const stockByShop = new Map(locations.map(location => [String(location.shop_id), location]));
-        const retailLocations = options.shops.filter(shop => Number(shop.warehouse) === 0).map(shop => ({
-            shop_id: shop.id, shop: shop.name, quantity: 0, ...stockByShop.get(String(shop.id))
-        }));
         const warehouse = quantityAtLocations(locations, true);
         const shops = quantityAtLocations(locations, false);
         inventoryMetrics(content, [["Warehouse", warehouse], ["Shops", shops], ["Total Inventory", warehouse + shops]]
-            .map(([label, value]) => [label, value.toLocaleString("en", { maximumFractionDigits: 3 }) + " " + row.unit]));
+            .map(([label, value]) => [label, quantityDisplay(value.toLocaleString("en", { maximumFractionDigits: 3 }), row.unit)]));
 
         const detailCard = card(content);
         const navigation = node("div", undefined, "toolbar");
         const body = node("div");
         detailCard.append(navigation, body);
         const views = {
-            Batches: () => table(body, batches.map(batch => ({
-                batch_id: batch.batch_id, supplier: batch.supplier, shop: batch.shop, quantity: batch.quantity,
-                unit: batch.unit, unit_cost: batch.unit_cost, expiry_date: batch.expiry_date
-            }))),
-            Locations: () => table(body, locations.map(location => ({
-                shop: location.shop, stock: location.quantity, sellable: location.sellable_quantity,
-                alarm: location.alarm, maximum_quantity: Number(location.warehouse) === 0 ? location.max_quantity : null
-            }))),
+            Batches: () => batchTable(body,batches,batch => ({
+                batch_id: batch.batch_id, supplier: batch.supplier, shop: batch.shop,
+                quantity: batch.quantity, unit: batch.unit, expiry_date: batch.expiry_date
+            })),
+            Locations: () => table(body, locationDetails.map(location => ({
+                location:location.location, location_type:Number(location.warehouse)===1 ? "Warehouse" : "Shop",
+                current_stock:location.current_stock, sellable_quantity:location.sellable_quantity,
+                low_stock_alarm:location.low_stock_alarm ?? "Not set",
+                maximum_stock:location.maximum_stock ?? "Unlimited",
+                remaining_capacity:location.remaining_capacity ?? "Unlimited",
+                stock_status:location.stock_status, shop_id:location.shop_id
+            })), user.role === "ADMIN" ? {
+                buttons: location => [button("Edit",() => {
+                    const modal = openDetail(item.name + " · " + location.location);
+                    const values = locationDetails.find(row => row.shop_id === location.shop_id);
+                    form(modal,"Stock Limits",{ low_stock_alarm:"integer", maximum_stock:"integer" },async data => {
+                        if (data.maximum_stock!=="" && Number(data.maximum_stock)<Number(values.current_stock)) {
+                            const amount=values.current_stock + " " + values.unit;
+                            throw new Error("Maximum Stock cannot be less than Current Stock. Current Stock is "
+                                + amount + ". Enter a maximum quantity of at least " + amount + ".");
+                        }
+                        if (data.maximum_stock !== "" && data.low_stock_alarm !== ""
+                            && Number(data.low_stock_alarm)>Number(data.maximum_stock))
+                            throw new Error("Low Stock Alarm cannot exceed Maximum Stock.");
+                        await mutate("inventory/location-limits",{
+                            ...data,product_id:item.id,shop_id:location.shop_id
+                        },false);
+                        detail.close();
+                        await openProduct(row,"Locations");
+                    },values,["low_stock_alarm","maximum_stock"],element => {
+                        for (const key of ["low_stock_alarm","maximum_stock"]) {
+                            quantityUnit(element.elements[key],item.unit);
+                            element.elements[key].min = key==="maximum_stock" ? element.elements[key].step : 0;
+                        }
+                        const maximum=element.elements.maximum_stock;
+                        maximum.placeholder="Unlimited";
+                        maximum.addEventListener("input",() => {
+                            const amount=values.current_stock + " " + values.unit;
+                            maximum.setCustomValidity(maximum.value!=="" && Number(maximum.value)<Number(values.current_stock)
+                                ? "Maximum Stock cannot be less than Current Stock. Current Stock is " + amount
+                                    + ". Enter a maximum quantity of at least " + amount + "." : "");
+                        });
+                    });
+                })]
+            } : {},["shop_id","warehouse","unit"]),
             Pricing: () => {
-                const shop = options.shops.find(entry => String(entry.id) === String(filters.shop));
-                table(body, [{ shop: shop?.name ?? "All shops", purchase_cost: row.purchase_cost, sale_price: row.sale_price }]);
+                const activeLocations = new Set();
+                const entries = batches.filter(batch => Number(batch.quantity)>0).map(batch => {
+                    const eligible = Number(batch.warehouse)===1 || Number(batch.sale_eligible)===1;
+                    let status = eligible ? "Waiting" : "Expired";
+                    if (eligible && !activeLocations.has(batch.shop_id)) {
+                        activeLocations.add(batch.shop_id);
+                        status = "Active";
+                    }
+                    return {
+                        batch_id:batch.batch_id, location:batch.shop, supplier:batch.supplier,
+                        qty:batch.quantity, purchase_price:batch.unit_cost, sale_price:batch.sale_price, status
+                    };
+                });
+                table(body,entries,user.role === "ADMIN" ? {
+                    buttons: batch => [button("Edit sale price",() => {
+                        const modal=openDetail("Batch #" + batch.batch_id + " · " + batch.location);
+                        form(modal,"Change Sale Price",{ sale_price:"money" },async data => {
+                            await mutate("batches/sale-price",{ id:batch.batch_id,...data },false);
+                            detail.close();
+                            await openProduct(row,"Pricing");
+                        },batch,[],element => { element.elements.sale_price.min=batch.purchase_price; });
+                    })]
+                } : {});
             },
             Settings: () => {
-                table(body, [
-                    { setting: "Name", value: item.name },
-                    { setting: "Category", value: row.category },
-                    { setting: "Supplier", value: item.supplier },
-                    { setting: "Cost", value: display("cost", item.cost) },
-                    { setting: "Sale Price", value: display("price", item.price) },
-                    { setting: "Unit", value: row.unit },
-                    { setting: "Low Stock Limit", value: item.alarm ?? "To be configured" },
-                    ...retailLocations.map(location => ({
-                        setting: "Maximum Stock · " + location.shop, value: location.max_quantity ?? "Not set"
-                    })),
-                    { setting: "Status", value: "Active" }
+                table(body,[
+                    { setting:"Product Name",value:item.name },
+                    { setting:"Category",value:row.category },
+                    { setting:"Base Unit",value:row.unit },
+                    { setting:"Product Status",value:"Active" }
                 ]);
-                if (user.role === "ADMIN" && item.unit === "pcs") {
-                    const correction = form(body, "Correct base unit", {
-                        unit: [["", "Select correct unit"], ["kg", "kg"], ["L", "L"]]
-                    }, async ({ unit }) => {
-                        if (confirm("Were all existing quantities and per-unit prices for " + item.name +
-                            " already recorded in " + unit + "? This changes the unit label for all past and current records.")) {
-                            await mutate("products/correct-unit", { id: item.id, unit });
-                        }
+                if (user.role !== "ADMIN") return;
+                form(body,"Edit product",{ name:"text",category_id:categoryPicker() },async data => {
+                    await mutate("products/edit",{ ...data,id:item.id },false);
+                    await load("products");
+                },item);
+                if (item.unit === "pcs") {
+                    const correction=form(body,"Correct base unit",{
+                        unit:[["","Select correct unit"],["kg","kg"],["L","L"]]
+                    },async ({unit}) => {
+                        if (confirm("Were all quantities and per-unit prices for " + item.name + " already recorded in " + unit + "?"))
+                            await mutate("products/correct-unit",{ id:item.id,unit,confirmed:1 });
                     });
-                    correction.querySelector('button[type="submit"]').textContent = "Correct unit";
+                    const correct = correction.querySelector('button[type="submit"]');
+                    labelText(correct, "Correct unit");
+                    correct.dataset.actionIcon = "edit";
                 }
-                const editFields = { ...fields };
-                const values = { ...item };
-                for (const location of retailLocations) {
-                    const field = "max_stock_" + location.shop_id;
-                    editFields[field] = "integer";
-                    values[field] = location.max_quantity;
-                }
-                form(body, "Edit product", editFields, data => mutate("products/edit", { ...data, id: item.id }),
-                    values, retailLocations.map(location => "max_stock_" + location.shop_id), element => {
-                        for (const location of retailLocations) {
-                            const field = element.elements["max_stock_" + location.shop_id];
-                            field.min = Math.max(1, Math.ceil(Number(location.quantity)));
-                            field.closest("label").firstChild.textContent = "Maximum Stock · " + location.shop;
-                        }
-                    });
             }
+
         };
         const show = (label) => {
-            for (const tab of navigation.children) tab.classList.toggle("primary", tab.textContent === label);
+            for (const tab of navigation.children) tab.classList.toggle("primary", tab.dataset.productView === label);
             body.replaceChildren();
             views[label]();
         };
-        for (const label of Object.keys(views)) navigation.append(button(label, () => show(label)));
+        for (const label of Object.keys(views)) {
+            const view = button(label, () => show(label));
+            view.dataset.productView = label;
+            navigation.append(view);
+        }
         show(initialView);
     }
 
@@ -801,7 +1001,11 @@ function products(rows, summaryRows = rows) {
         warehouse_stock: quantityAtLocations(row.item.warehouse_stock, true),
         status: productAvailability(row), item: row.item
     })).filter(row => !filters.stockStatus || row.status === filters.stockStatus);
+    let actionMenuCount = 0;
     table(box, visible, {
+        tableClass: "product-table",
+        tableLabel: "Products and stock by location",
+        stacked: true,
         cell: (key, row) => {
             if (key === "product") {
                 const label = node("div", undefined, "product-table-item");
@@ -818,15 +1022,29 @@ function products(rows, summaryRows = rows) {
             const actions = [addStockButton(item)];
             if (user.role !== "ADMIN") return actions;
             const menu = node("div", undefined, "product-flyout");
+            menu.id = "product-actions-" + ++actionMenuCount;
             menu.setAttribute("popover", "auto");
-            const toggle = button("⋮", () => {
-                const bounds = toggle.getBoundingClientRect();
-                menu.showPopover();
-                menu.style.left = Math.max(8, bounds.right - menu.offsetWidth) + "px";
-                menu.style.top = (bounds.bottom + menu.offsetHeight + 8 <= window.innerHeight
-                    ? bounds.bottom + 5 : Math.max(8, bounds.top - menu.offsetHeight - 5)) + "px";
-            }, "product-more");
-            toggle.setAttribute("aria-label", "More product actions");
+            menu.setAttribute("role", "group");
+            menu.setAttribute("aria-labelledby", menu.id + "-label");
+            const title = node("strong", undefined, "product-flyout-title");
+            title.textContent = item.name;
+            title.id = menu.id + "-label";
+            menu.append(title);
+
+            const toggle = node("button", undefined, "product-more");
+            toggle.dataset.actionIcon = "more";
+            toggle.type = "button";
+            toggle.id = menu.id + "-trigger";
+            toggle.setAttribute("popovertarget", menu.id);
+            toggle.setAttribute("aria-label", "More actions for " + item.name);
+            menu.addEventListener("beforetoggle", event => {
+                if (event.newState === "closed") delete menu.dataset.positioned;
+            });
+            menu.addEventListener("toggle", () => {
+                if (!menu.matches(":popover-open")) return;
+                positionProductActions(menu, toggle);
+                if (menu.hasAttribute("data-positioned")) menu.querySelector("button").focus({ preventScroll: true });
+            });
             menu.append(button("Edit product", async () => {
                 menu.hidePopover();
                 await openProduct(row, "Settings");
@@ -847,17 +1065,15 @@ function products(rows, summaryRows = rows) {
     }, ["item"]);
 }
 
-// Show the number of distinct cart entries.
 function updateCartLabel() {
     const label = document.querySelector('[data-tab="cart"]');
-    if (label) label.textContent = "Cart (" + cart.size + ")";
+    if (label) labelText(label, "Cart (" + cart.size + ")");
 }
 
 function roundCartQuantity(quantity) {
     return Math.round(quantity * 1000) / 1000;
 }
 
-// Validate quantities before applying cart actions.
 function cartQuantityAction(row, label, available, apply) {
     const controls = node("div", undefined, "actions");
     const field = input("quantity", "integer");
@@ -883,55 +1099,201 @@ function cartQuantityAction(row, label, available, apply) {
     return controls;
 }
 
-// List cart items and submit the selected shop order.
-function renderCart() {
-    const box = card(content, "Items");
-    const items = [...cart.values()];
-    table(box, items.map((row) => ({ id: row.id, name: row.name, shop: row.shop, quantity: row.count, unit: row.unit ?? "pcs", price: row.price })), {
-        buttons: (row) => [cartQuantityAction(row, "Remove", () => cart.get(row.id)?.count ?? 0, amount => {
-            const item = cart.get(row.id);
-            const remaining = roundCartQuantity(item.count - amount);
-            if (remaining === 0) cart.delete(row.id);
-            else cart.set(row.id, { ...item, count: remaining });
-            updateCartLabel();
-            return load("cart");
-        })]
-    }, ["id"]);
-    if (!items.length) return;
-    const subtotal = items.reduce((sum, row) => sum + row.price * row.count, 0);
-    box.append(node("p", "Estimated subtotal before discount: " + subtotal.toFixed(2) + " AFG"));
-    box.append(button("Place order", async () => {
-        if (!confirm("Place this order and reserve the selected stock?")) return;
-        const result = await mutate("sales/add", {
-            shop_id: items[0].shop_id,
-            items: items.map((row) => row.id + "," + row.count).join("\n")
-        }, false);
-        cart.clear();
-        updateCartLabel();
-        await load("sales");
-        await orderDetail("sales", result.id);
-    }, "primary"));
+function priceAcceptance(text, action) {
+    const label = node("label");
+    const check = node("input");
+    check.type = "checkbox";
+    action.disabled = true;
+    check.addEventListener("change", () => { action.disabled = !check.checked; });
+    label.append(check, document.createTextNode(" " + text));
+    return label;
 }
 
-// Derive the payment display status without altering the order.
+function openCustomerPurchase(row) {
+
+    const body = openDetail(row.name);
+    const available = node("p");
+    labelText(available, "{0} available", quantityDisplay(row.quantity, row.unit));
+    const category = node("p");
+    category.textContent = row.category;
+    body.append(category, node("p", "Starting price: " + display("price", row.price)), available);
+    const field = input("quantity", "integer");
+    quantityUnit(field, row.unit);
+    field.max = row.quantity;
+    field.value = cart.get(row.id)?.count ?? field.min;
+    const label = node("label", "Required Quantity");
+    label.append(field);
+    const preview = node("div");
+    body.append(label, preview);
+    let revision = 0;
+    let pending;
+
+    async function refresh() {
+        const current = ++revision;
+        preview.replaceChildren();
+        if (!field.value || !field.checkValidity()) return;
+        const count = Number(field.value);
+        try {
+            const { products } = await request("sales/quote-cart", { items: row.id + "," + count });
+            if (current !== revision || !preview.isConnected) return;
+            const [quote] = products;
+            preview.append(node("p", "Total Price · " + display("subtotal", quote.subtotal)));
+            const add = button("Add to cart", () => {
+                cart.set(row.id, { ...row, count, quote: quote.quote });
+                updateCartLabel();
+                detail.close();
+                labelText(byId("status"), "{0} added to cart.", quantityDisplay(count, row.unit));
+            }, "primary");
+            if (quote.prices.length > 1) {
+                const notice = card(preview, "Price Difference Notice");
+                table(notice, quote.prices);
+                notice.append(priceAcceptance("I accept the different prices.", add));
+                notice.append(button("Buy only " + row.active_quantity + " at " + display("price", row.price), () => {
+                    field.value = row.active_quantity;
+                    return refresh();
+                }));
+            } else if (Number(quote.prices[0].unit_price) !== Number(row.price)) {
+                preview.append(priceAcceptance("I accept the updated price.", add));
+            }
+            preview.append(add);
+        } catch (error) {
+            if (current === revision && preview.isConnected) preview.append(node("p", error.message));
+        }
+    }
+
+    field.addEventListener("input", () => {
+        revision++;
+        clearTimeout(pending);
+        preview.replaceChildren();
+        pending = setTimeout(refresh, 180);
+    });
+    return refresh();
+}
+
+
+async function renderCart() {
+    const box = card(content, "Shopping Cart");
+    const items = [...cart.values()];
+    const fields = new Map();
+    const invalid = new Set();
+    const summary = node("div");
+    let revision = 0;
+    let timer;
+
+    function queueQuote() {
+        revision++;
+        clearTimeout(timer);
+        summary.replaceChildren();
+        timer = setTimeout(() => refreshQuote(), 180);
+    }
+
+    table(box, items.map(row => ({ id: row.id, name: row.name, quantity: row.count, unit: row.unit ?? "pcs" })), {
+        cell: (key, row) => {
+            if (key !== "quantity") return;
+            const field = input("quantity", "integer");
+            quantityUnit(field, row.unit);
+            field.required = true;
+            field.value = row.quantity;
+            field.setAttribute("aria-label", "Requested quantity for " + row.name);
+            field.addEventListener("input", () => {
+                if (field.checkValidity()) {
+                    invalid.delete(row.id);
+                    const item = cart.get(row.id);
+                    cart.set(row.id, { ...item, count: field.valueAsNumber });
+                } else {
+                    invalid.add(row.id);
+                }
+                queueQuote();
+            });
+            fields.set(row.id, field);
+            return field;
+        },
+        buttons: row => [cartQuantityAction(row, "Remove", () => cart.get(row.id)?.count ?? 0, amount => {
+            const item = cart.get(row.id);
+            const remaining = roundCartQuantity(item.count - amount);
+            const field = fields.get(row.id);
+            if (remaining > 0) {
+                field.value = remaining;
+                field.dispatchEvent(new Event("input"));
+            } else {
+                cart.delete(row.id);
+                invalid.delete(row.id);
+                field.closest("tr").remove();
+                updateCartLabel();
+                queueQuote();
+            }
+        })]
+    }, ["id"]);
+    box.append(summary);
+
+    async function refreshQuote(requireAcceptance = false) {
+        const current = ++revision;
+        const selected = new Map([...cart.values()].map(item => [String(item.id), item]));
+        summary.replaceChildren();
+        if (!selected.size) return;
+        if (invalid.size) {
+            summary.append(node("p", "Enter a valid quantity for each product."));
+            return;
+        }
+
+        const order = { items: [...selected.values()].map(row => row.id + "," + row.count).join("\n") };
+        try {
+            const { subtotal, discount, payable, products } = await request("sales/quote-cart", order);
+            if (current !== revision || !summary.isConnected) return;
+            for (const product of products) {
+                const item = selected.get(String(product.product_id));
+                table(card(summary, item.name + " · " + item.count + " " + item.unit), product.prices);
+                order["quote_" + product.product_id] = product.quote;
+            }
+            order.expected_payable = payable;
+            summary.append(node("p", "Grand total before discount: " + display("subtotal", subtotal)));
+            if (Number(discount) > 0) summary.append(node("p", "Discount: " + display("amount", discount)));
+            summary.append(node("p", "Final payable amount: " + display("total", payable)));
+            const place = button("Place order", async () => {
+                try {
+                    const result = await submitCustomerOrder(order, false);
+                    cart.clear();
+                    updateCartLabel();
+                    await load("sales");
+                    await orderDetail("sales", result.id);
+                } catch (error) {
+                    if (error.status !== 409) throw error;
+                    await refreshQuote(true);
+                }
+            }, "primary");
+            const changed = products.some(product =>
+                selected.get(String(product.product_id)).quote !== product.quote);
+            if (changed || requireAcceptance) {
+                summary.append(priceAcceptance("I confirm these quantities and prices.", place));
+            }
+            summary.append(place);
+        } catch (error) {
+            if (current === revision && summary.isConnected) summary.append(node("p", error.message));
+        }
+    }
+
+    await refreshQuote();
+}
+
+
 function orderPaymentStatus(order) {
     const { payment, ...details } = order;
     const balance = order.balance ?? Number(order.total) - Number(order.paid);
-    const keepOrderStatus = order.status === "CANCELLED" || (order.status === "PENDING" && Number(order.paid) === 0);
-    const status = keepOrderStatus ? order.status
-        : balance <= 0 ? "Paid" : Number(order.paid) > 0 ? "Partially paid" : "Unpaid";
+    const status = order.status === "CANCELLED" || (order.status === "PENDING" && Number(order.paid) === 0 && !order.supplier)
+        ? order.status :
+        balance <= 0 ? "Paid" : Number(order.paid) > 0 ? "Partially paid" : "Unpaid";
     return { ...details, payment, payment_status: status };
 }
 
-// Allow a return only from an allocation with remaining returnable quantity.
 function saleReturnForm(parent, orderId, allocations) {
-    const returnableBatches = allocations.filter(batch => Number(batch.returnable_quantity) > 0);
-    if (!returnableBatches.length) return;
+    const eligible = allocations.filter(batch => Number(batch.returnable_quantity) > 0);
+    if (!eligible.length) return;
 
-    const batchChoices = returnableBatches.map((batch, index) => [
+    const batchChoices = eligible.map((batch, index) => [
         index, batch.product + " · Batch #" + batch.batch_id + " · " +
             (batch.supplier ?? "Supplier unavailable") + " · " + batch.returnable_quantity + " " + batch.unit
     ]);
+    const submitReturn=transactionSubmit("returns/add");
     const element = form(parent, "Record customer return", {
         batch: batchChoices,
         quantity: "integer",
@@ -940,23 +1302,24 @@ function saleReturnForm(parent, orderId, allocations) {
             ["", "Choose how to handle the return"],
             ["WARRANTY", "Defective · return to original supplier"],
             ["EXPIRED", "Warranty expired · record as loss"],
+            ["RESTOCK", "Sellable · return to original stock"],
             ["OTHER", "Other · keep on hold"]
         ]
     }, async data => {
-        const batch = returnableBatches[Number(data.batch)];
-        await mutate("returns/add", {
+        const batch = eligible[Number(data.batch)];
+        await submitReturn({
             order_id: orderId, product_id: batch.product_id, batch_id: batch.batch_id,
             quantity: data.quantity, reason: data.reason, decision: data.decision
         }, false);
         await orderDetail("sales", orderId);
-        byId("dialogStatus").textContent = "Customer return recorded.";
+        labelText(byId("dialogStatus"), "Customer return recorded.");
     });
     const updateQuantity = () => {
-        const batch = returnableBatches[Number(element.elements.batch.value)];
+        const batch = eligible[Number(element.elements.batch.value)];
         const field = element.elements.quantity;
         quantityUnit(field, batch.unit);
         field.max = batch.returnable_quantity;
-        field.closest("label").firstChild.textContent = "Quantity (" + batch.unit + ")";
+        localizeCaption(field.closest("label").firstChild, "Quantity (" + batch.unit + ")");
     };
     element.elements.reason.maxLength = 400;
     element.elements.batch.addEventListener("change", updateQuantity);
@@ -964,7 +1327,6 @@ function saleReturnForm(parent, orderId, allocations) {
     element.parentElement.classList.add("no-print");
 }
 
-// List customer returns and their supplier shipment action.
 function customerReturns(parent, entries) {
     table(parent, entries, {
         key: "order_id",
@@ -977,8 +1339,8 @@ function customerReturns(parent, entries) {
     });
 }
 
-// Offer supplier returns only for available batches at the selected location.
 async function supplierReturns(history, pageVersion) {
+    const submitReturn=transactionSubmit("supplier-returns/add");
     table(card(content, "Supplier return history"), history);
     const batches = await request("supplier-returns/options");
     if (pageVersion !== version) return;
@@ -992,23 +1354,22 @@ async function supplierReturns(history, pageVersion) {
         quantity: "integer", reason: "text"
     }, async (data) => {
         if (confirm("Record this shipment to the batch supplier and deduct it from stock?")) {
-            await mutate("supplier-returns/add", data);
+            await submitReturn(data);
         }
     }, {}, [], element => {
         const { shop_id: location, batch_id: batch, quantity, reason } = element.elements;
-        location.closest("label").firstChild.textContent = "Source Location";
+        localizeCaption(location.closest("label").firstChild, "Source Location");
         reason.maxLength = 400;
         const syncQuantity = () => {
             const selected = batches.find(row => String(row.id) === batch.value);
             quantity.disabled = !selected;
             quantityUnit(quantity, selected?.unit ?? "pcs");
             quantity.max = selected?.quantity ?? "";
-            quantity.closest("label").firstChild.textContent = selected ? "Quantity (" + selected.unit + ")" : "Quantity";
+            localizeCaption(quantity.closest("label").firstChild, selected ? "Quantity (" + selected.unit + ")" : "Quantity");
         };
         const syncBatches = () => {
-            batch.replaceChildren(new Option("Select a batch", ""));
-            const locationBatches = batches.filter(row => String(row.shop_id) === location.value);
-            for (const entry of locationBatches) {
+            batch.replaceChildren(localizedOption("Select a batch", ""));
+            for (const entry of batches.filter(row => String(row.shop_id) === location.value)) {
                 batch.append(new Option(entry.product + " · #" + entry.id + " · " + entry.supplier
                     + " · " + entry.quantity + " " + entry.unit, entry.id));
             }
@@ -1021,7 +1382,6 @@ async function supplierReturns(history, pageVersion) {
     });
 }
 
-// Display an order, its payments, receipt actions and allowed transitions.
 async function orderDetail(tab, id) {
     const result = await request(tab + "/detail?id=" + id);
     const order = result.order;
@@ -1038,7 +1398,7 @@ async function orderDetail(tab, id) {
             await mutate("sales/edit-due-date", { id, ...data }, false);
             await load(tab);
             await orderDetail(tab, id);
-            byId("dialogStatus").textContent = "Due date updated.";
+            labelText(byId("dialogStatus"), "Due date updated.");
         }, order, [], (element) => {
             element.elements.due_date.min = todayInKabul();
         }).parentElement.classList.add("no-print");
@@ -1047,11 +1407,12 @@ async function orderDetail(tab, id) {
         ? order.status !== "CANCELLED"
         : order.status === "RECEIVED" && order.payment === "CREDIT");
     if (canRecordPayment) {
+        const submitPayment=transactionSubmit(tab + "/pay");
         form(paymentSection, sale ? "Record payment" : "Record supplier payment", { amount: "money" }, async (data) => {
-            await mutate(tab + "/pay", { id, ...data }, false);
+            await submitPayment({ id, ...data }, false);
             await load(tab);
             await orderDetail(tab, id);
-            byId("dialogStatus").textContent = "Payment recorded.";
+            labelText(byId("dialogStatus"), "Payment recorded.");
         }, {}, [], (element) => {
             element.elements.amount.min = "0.01";
             element.elements.amount.max = order.balance;
@@ -1062,10 +1423,30 @@ async function orderDetail(tab, id) {
         saleReturnForm(body, id, result.batch_allocations ?? []);
     }
     reportActions(body, (sale ? "Sales receipt " : "Purchase order ") + id, result);
+    if (sale && order.status === "PENDING" && user.role === "CUSTOMER") {
+        const review = card(body, "Order Prices");
+        review.append(button("Review current FIFO prices", async () => {
+            const result = await request("sales/review-prices", { id });
+            review.replaceChildren(node("h3", "Confirm current FIFO prices"));
+            for (const product of result.products) {
+                table(card(review, product.product), product.prices);
+            }
+            review.append(node("p", "Total after discount: " + display("total", result.total)));
+            const accept = button("Confirm prices", async () => {
+                const data = { id, accept: 1, expected_total: result.total };
+                for (const product of result.products) data["quote_" + product.product_id] = product.quote;
+                await mutate("sales/review-prices", data, false);
+                await load("sales");
+                await orderDetail("sales", id);
+            }, "primary");
+            review.append(priceAcceptance("I accept these prices.", accept), accept);
+        }));
+    }
+
     if (order.status === "PENDING" && user.role !== "CUSTOMER") {
         body.append(button(sale ? "Complete sale" : "Confirm received stock",
             () => mutate(tab + (sale ? "/complete" : "/receive"), { id }), "primary"));
-        if (!sale || Number(order.paid) === 0) {
+        if (Number(order.paid) === 0) {
             body.append(button("Cancel order", () => mutate(tab + "/cancel", { id })));
         }
     }
@@ -1077,7 +1458,6 @@ function quantityUnit(field, unit = "pcs") {
     field.setAttribute("aria-label", "Quantity (" + unit + ")");
 }
 
-// Convert packages to base quantities while keeping decimal and integer validation.
 function basePurchaseQuantity(quantity, unitsPerPackage, unit) {
     if (!unitsPerPackage) return quantity;
     const packages = Number(quantity);
@@ -1085,10 +1465,9 @@ function basePurchaseQuantity(quantity, unitsPerPackage, unit) {
     if (!Number.isInteger(packages) || packages < 1 || !Number.isFinite(factor) || factor <= 0)
         throw new Error("Enter a whole package count and a positive amount per package.");
     const thousandths = Math.round(factor * 1000);
-    const totalThousandths = packages * thousandths;
-    if (Math.abs(factor - thousandths / 1000) > 1e-9 || !Number.isSafeInteger(totalThousandths))
+    if (Math.abs(factor - thousandths / 1000) > 1e-9 || !Number.isSafeInteger(packages * thousandths))
         throw new Error("Use up to three decimals for the amount per package.");
-    const total = totalThousandths / 1000;
+    const total = packages * thousandths / 1000;
     if (unit === "pcs" && !Number.isInteger(total))
         throw new Error("Quantity in pcs must be a whole number.");
     return String(total);
@@ -1113,6 +1492,8 @@ function transactionSubmit(path) {
     };
 }
 
+const submitCustomerOrder = transactionSubmit("sales/checkout");
+
 function orderLines(container, stock, shop, lines, destination = null) {
     const area = node("div", undefined, "wide");
     area.append(node("h3", "Order products"));
@@ -1122,28 +1503,31 @@ function orderLines(container, stock, shop, lines, destination = null) {
         const row = node("div", undefined, "order-line");
         const product = input("product", []);
         product.required = true;
-        product.setAttribute("aria-label", "Product");
+        const productLabel = node("label", "Product", "order-line-product");
+        productLabel.append(product);
         const quantity = input("quantity", "integer");
         quantity.required = true;
         quantity.value = 1;
         const label = node("label");
         const caption = document.createTextNode("");
         label.append(caption, quantity);
-        const availability = node("span");
+        const availability = node("span", "", "order-line-availability");
         availability.setAttribute("aria-live", "polite");
         const alarm = input("stock_alarm", "integer");
-        alarm.setAttribute("aria-label", "Low Stock Alert at destination");
-        alarm.placeholder = "Low Stock Alert";
+        const alarmLabel = node("label", "Low Stock Alert at destination");
+        alarm.placeholder = "Optional";
+        alarmLabel.append(alarm);
         const selectedProduct = () => availableProducts().find(item => String(item.id) === product.value);
         function showStock() {
             const item = selectedProduct();
             const unit = item?.unit ?? "pcs";
             quantityUnit(quantity, unit);
-            caption.textContent = "Quantity (" + unit + ")";
+            localizeCaption(caption, "Quantity (" + unit + ")");
             const capacity = item && destination ? transferCapacity(stock,destination.value,item.id) : null;
             quantity.max = item ? Math.min(Number(item.quantity),capacity ?? Infinity) : "";
-            availability.textContent = item ? item.quantity + " " + unit + " available"
-                + (capacity == null ? "" : " · Destination capacity: " + capacity + " " + unit) : "";
+            const available = item ? quantityDisplay(item.quantity, unit) : "";
+            const summary = !item ? "" : capacity == null ? "{0} available" : "{0} available · Destination capacity: {1}";
+            labelText(availability, summary, available, quantityDisplay(capacity, unit));
             if (destination) {
                 quantityUnit(alarm,unit);
                 alarm.min=0;
@@ -1151,7 +1535,7 @@ function orderLines(container, stock, shop, lines, destination = null) {
         }
         function updateProducts() {
             const selected = product.value;
-            product.replaceChildren(new Option("Select a product", ""),
+            product.replaceChildren(localizedOption("Select a product", ""),
                 ...availableProducts().map(item => new Option(item.name, item.id)));
             product.value = [...product.options].some(option => option.value === selected) ? selected : "";
             showStock();
@@ -1159,13 +1543,14 @@ function orderLines(container, stock, shop, lines, destination = null) {
         const line = { product, quantity, alarm, selectedProduct, updateProducts, showStock };
         product.addEventListener("change", showStock);
         lines.push(line);
-        row.append(product, label, availability);
-        if (destination) row.append(alarm);
+        row.append(productLabel, label);
+        if (destination) row.append(alarmLabel);
         row.append(button("Remove", () => {
             if (lines.length === 1) return;
             lines.splice(lines.indexOf(line), 1);
             row.remove();
         }));
+        row.append(availability);
         area.insertBefore(row, add);
         updateProducts();
     }
@@ -1233,7 +1618,9 @@ async function orderTab(tab, rows, pageVersion, purchaseProductId, purchaseShopI
         const outstanding = debts.reduce((sum, row) => sum + Math.round(Number(row.balance) * 100), 0);
         const debtSection = card(content, sale ? "Customer debtors" : "Supplier debts");
         const amount = (outstanding / 100).toLocaleString("en", { maximumFractionDigits: 2 });
-        debtSection.append(node("p", "Total outstanding: " + amount + " AFN"));
+        const outstandingLine = node("p");
+        labelText(outstandingLine, "Total outstanding: {0}", amount + " AFN");
+        debtSection.append(outstandingLine);
         table(debtSection, debts, {
             key: "order_id", open: row => orderDetail(tab, row.order_id),
             cell: (key, row) => key === "due_status" && row.due_status === "Overdue"
@@ -1353,7 +1740,7 @@ async function orderTab(tab, rows, pageVersion, purchaseProductId, purchaseShopI
             if (requestedShop && Number(requestedShop.warehouse) !== 1) {
                 element.prepend(node("p", "Receive this order at the warehouse, then transfer stock to " + requestedShop.name + ".", "wide"));
             }
-            element.elements.shop_id.closest("label").firstChild.textContent = "Destination Warehouse";
+            localizeCaption(element.elements.shop_id.closest("label").firstChild, "Destination Warehouse");
             element.append(list, node("h3", "Purchase Items", "wide"));
             const total = node("p", "", "wide");
             total.setAttribute("aria-live", "polite");
@@ -1373,10 +1760,9 @@ async function orderTab(tab, rows, pageVersion, purchaseProductId, purchaseShopI
                     row.append(label);
                 }
 
-                fields.alarm.closest("label").firstChild.textContent = "Low Stock Alert";
+                localizeCaption(fields.alarm.closest("label").firstChild, "Low Stock Alert");
                 const { name, category_id, price, alarm, cost, quantity, unit, units_per_package,
                     warehouse_maximum_stock:maximum } = fields;
-                maximum.readOnly=user.role!=="ADMIN";
                 maximum.placeholder="Unlimited";
                 maximum.addEventListener("input",() => { maximum.dataset.changed="1"; });
                 const showMaximum=() => {
@@ -1398,12 +1784,11 @@ async function orderTab(tab, rows, pageVersion, purchaseProductId, purchaseShopI
                     const loss = Number(cost.value) - Number(price.value);
                     const belowCost = cost.value !== "" && price.value !== "" && loss > 0;
                     lossWarning.hidden = !belowCost;
-                    lossWarning.textContent = belowCost
-                        ? "Loss Warning. Your selling price is lower than the purchase cost. "
-                            + "Purchase Price: " + cost.value + " AFN · Sale Price: " + price.value
-                            + " AFN · Loss per unit: " + loss.toFixed(2) + " AFN"
-                        : "";
-                    price.setCustomValidity(belowCost ? "Selling price must be at least the purchase cost." : "");
+                    labelText(lossWarning, belowCost
+                        ? "Loss Warning. Your selling price is lower than the purchase cost. Purchase Price: {0} · Sale Price: {1} · Loss per unit: {2}"
+                        : "", cost.value + " AFN", price.value + " AFN", loss.toFixed(2) + " AFN");
+                    const priceError = "Selling price must be at least the purchase cost.";
+                    price.setCustomValidity(belowCost ? (window.imsI18n?.translate(priceError) ?? priceError) : "");
                 };
                 row.append(existingPrice, lossWarning);
                 cost.addEventListener("input", showLossWarning);
@@ -1416,16 +1801,16 @@ async function orderTab(tab, rows, pageVersion, purchaseProductId, purchaseShopI
                     quantityUnit(alarm,baseUnit);
                     maximum.min=alarm.min=0;
                     if (units_per_package.value) quantity.min = quantity.step = "1";
-                    quantity.closest("label").firstChild.textContent = units_per_package.value ? "Packages" : "Quantity (" + baseUnit + ")";
-                    cost.closest("label").firstChild.textContent = "Purchase price (AFN/" + baseUnit + ")";
-                    price.closest("label").firstChild.textContent = "Sale price (AFN/" + baseUnit + ")";
-                    units_per_package.closest("label").firstChild.textContent = baseUnit + " per package (optional)";
+                    localizeCaption(quantity.closest("label").firstChild, units_per_package.value ? "Packages" : "Quantity (" + baseUnit + ")");
+                    localizeCaption(cost.closest("label").firstChild, "Purchase price (AFN/" + baseUnit + ")");
+                    localizeCaption(price.closest("label").firstChild, "Sale price (AFN/" + baseUnit + ")");
+                    localizeCaption(units_per_package.closest("label").firstChild, "{0} per package (optional)", { ui: baseUnit });
                     for (const field of [category_id, unit]) {
                         field.disabled = Boolean(existing);
                         field.closest("label").hidden = Boolean(existing);
                     }
 
-                    existingPrice.textContent = existing ? "Suggested sale price: " + existing.price + " AFN/" + baseUnit : "";
+                    labelText(existingPrice, existing ? "Suggested sale price: {0}" : "", existing?.price + " AFN/" + baseUnit);
                     existingPrice.hidden = !existing;
                     showLossWarning();
                 };
@@ -1464,7 +1849,7 @@ async function orderTab(tab, rows, pageVersion, purchaseProductId, purchaseShopI
 
             function updateLines() {
                 lines.forEach(({ heading, remove }, index) => {
-                    heading.textContent = "Product " + (index + 1);
+                    labelText(heading, "Product " + (index + 1));
                     remove.hidden = lines.length === 1;
                 });
                 add.disabled = lines.length >= 50;
@@ -1487,14 +1872,15 @@ async function orderTab(tab, rows, pageVersion, purchaseProductId, purchaseShopI
                         groups.set(key,current);
                     }
                 } catch {
-                    total.textContent = "Enter a valid quantity and package size to calculate the total.";
+                    labelText(total, "Enter a valid quantity and package size to calculate the total.");
                     return;
                 }
                 const cents=[...groups.values()].reduce((sum,group)=>sum+Math.round(group.quantity*group.unitCost),0);
                 const amount = value => (value / 100).toLocaleString("en", { minimumFractionDigits: 2 }) + " AFN";
-                total.textContent = "Total: " + amount(cents) + " · Paid: " + amount(0)
-                    + " · Balance: " + amount(cents)
-                    + (element.elements.payment.value === "CASH" ? " · Cash balance recorded on receipt." : "");
+                const summary = element.elements.payment.value === "CASH"
+                    ? "Total: {0} · Paid: {1} · Balance: {2} · Cash balance recorded on receipt."
+                    : "Total: {0} · Paid: {1} · Balance: {2}";
+                labelText(total, summary, amount(cents), amount(0), amount(cents));
             }
 
             element.append(add, total);
@@ -1529,7 +1915,22 @@ function periods(parent) {
     parent.append(row);
 }
 
-// Render staff operations, shop and supplier management, warehouse and finance views.
+function warehouseActions(row) {
+    return ["Add Stock", "Edit", ...(user.role === "ADMIN" && row.stock_status !== "Not stocked"
+        ? ["Delete stock record"] : [])];
+}
+
+function warehouseColumns(row) {
+    return {
+        product_id:row.product_id, product:row.product, unit:row.unit, category:row.category,
+        supplier:row.supplier, active_batch:row.active_batch, cost:row.cost, sale_price:row.price,
+        current_stock:row.quantity, sellable_quantity:row.sellable_quantity,
+        maximum_stock:row.max_quantity ?? "Unlimited", remaining_capacity:row.remaining_capacity ?? "Unlimited",
+        earliest_expiry_date:row.earliest_expiry_date, location:row.location,
+        low_stock_alarm:row.alarm, updated_at:row.updated_at, stock_status:row.stock_status
+    };
+}
+
 function validateWarehouseLimit(current,incoming,maximum,alarm,unit,changed) {
     if (maximum==null || maximum==="") return;
     const limit=Number(maximum);
@@ -1546,19 +1947,18 @@ function validateWarehouseLimit(current,incoming,maximum,alarm,unit,changed) {
 
 async function staffTab(tab, rows, pageVersion) {
     if (tab === "shops" || tab === "suppliers") {
+        const supplierFields = { name: "text", phone: "tel", email: "email", address: "text" };
+        const optionalContacts = ["phone", "email", "address"];
+        const editSupplier = (row) => form(openDetail(row.name), "Edit supplier", supplierFields,
+            (data) => mutate("suppliers/edit", { ...data, id: row.id }), row, optionalContacts);
         table(card(content), rows, {
-            buttons: tab === "shops" && user.role === "ADMIN" ? (row) => [
+            buttons: user.role === "ADMIN" ? (row) => [
+                ...(tab === "suppliers" ? [button("Edit", () => editSupplier(row))] : []),
                 button("Delete", async () => {
-                    if (confirm("Delete " + row.name + " (#" + row.id + ") from active locations?"))
-                        await mutate("shops/delete", { id: row.id });
-                })
-            ] : tab === "suppliers" && user.role === "ADMIN" ? row => [
-                button("Edit", () => form(openDetail(row.name), "Edit supplier", {
-                    name: "text", phone: "tel", email: "email", address: "text"
-                }, data => mutate("suppliers/edit", { ...data, id: row.id }), row, ["phone", "email", "address"])),
-                button("Delete", async () => {
-                    if (confirm("Delete supplier " + row.name + " (#" + row.id + ")?"))
-                        await mutate("suppliers/delete", { id: row.id });
+                    const question = tab === "shops"
+                        ? "Delete " + row.name + " (#" + row.id + ") from active locations?"
+                        : "Delete supplier " + row.name + " (#" + row.id + ")?";
+                    if (confirm(question)) await mutate(tab + "/delete", { id: row.id });
                 })
             ] : undefined,
             key: "name", open: async (row) => {
@@ -1582,9 +1982,9 @@ async function staffTab(tab, rows, pageVersion) {
             const warehouseExists = tab === "shops" && options.shops.some(shop => Number(shop.warehouse) === 1);
             const locationTypes = warehouseExists ? [["0", "Retail shop"]] : [["0", "Retail shop"], ["1", "Warehouse"]];
             const fields = tab === "shops" ? { name: "text", address: "text", warehouse: locationTypes } :
-                { name: "text", phone: "tel", email: "email", address: "text" };
+                supplierFields;
             form(content, "Add " + (tab === "shops" ? "shop" : "supplier"), fields,
-                (data) => mutate(tab + "/add", data), {}, ["phone", "email", "address"]);
+                (data) => mutate(tab + "/add", data), {}, optionalContacts);
         }
         return;
     }
@@ -1610,18 +2010,23 @@ async function staffTab(tab, rows, pageVersion) {
         profitDashboard(rows);
         return;
     }
+    const productRows = ["inventory", "damage"].includes(tab) ? await request("products/list") : [];
+    if (version !== pageVersion) return;
     if (tab === "operations") {
         periods(content);
         for (const [title, entries] of Object.entries(rows)) {
             const section = card(content, heading(title));
             if (title === "activity") activityTable(section, entries);
-            else table(section, entries);
+            else if (title === "sales") {
+                const names = new Set(options.shops.map(shop => shop.name));
+                table(section, entries, {
+                    cell: (key, row) => key === "shop" && isShopFulfillment(row.shop, names)
+                        ? node("span", row.shop) : null
+                });
+            } else table(section, entries);
         }
         return;
     } else if (tab === "inventory") {
-        const productRows = await request("products/list");
-        if (version !== pageVersion) return;
-        const stockedRows = rows.filter(row => row.stock_status !== "Not stocked");
         const categoriesByProduct = new Map(productRows.map(product => [String(product.id), product.category_id]));
         const parentByCategory = new Map(options.categories.map(category => [String(category.id), category.parent_id]));
         const panel = card(content);
@@ -1636,12 +2041,10 @@ async function staffTab(tab, rows, pageVersion) {
         searchGroup.append(search, submit);
         bar.append(searchGroup);
 
-        const category = categorySelect({ placeholder: "All categories" }, warehouseFilters.category);
-        category.name = "category";
-        const statuses = [...new Set(stockedRows.map(row => row.stock_status).filter(Boolean))].sort();
+        const category = input("category", categoryPicker("All categories"), warehouseFilters.category);
+        const statuses = [...new Set(rows.map(row => row.stock_status).filter(Boolean))].sort();
         const status = input("status", [["", "All statuses"], ...statuses.map(value => [value, value])]);
-        status.value = statuses.includes(warehouseFilters.status) ? warehouseFilters.status : "";
-        warehouseFilters.status = status.value;
+        status.value = warehouseFilters.status;
         for (const [labelText, field] of [["Category", category], ["Status", status]]) {
             const label = node("label", labelText);
             label.append(field);
@@ -1675,34 +2078,58 @@ async function staffTab(tab, rows, pageVersion) {
 
         async function openWarehouseProduct(row) {
             const query = new URLSearchParams({ product_id: row.product_id, shop_id: row.shop_id });
-            const batches = await request("batches/list?" + query);
+            const batches = (await request("batches/list?" + query))
+                .filter(batch => Number(batch.quantity) > 0);
             const body = openDetail(row.product + " · " + row.shop);
-            body.append(node("p", "Quantity: " + row.quantity));
-            table(card(body, "Warehouse batches"), batches.filter(batch => Number(batch.quantity) > 0)
-                .map(({ batch_id, supplier, quantity, unit, expiry_date }) => ({
-                    batch_id, supplier, quantity, unit, expiry_date
-                })));
-            const edit = form(body, "Stock details", {
-                location: "text",
-                alarm: "integer", updated_at: "datetime-local"
-            }, data => {
-                if (!data.updated_at) delete data.updated_at;
-                return mutate("inventory/edit", {
-                    ...data, shop_id: row.shop_id, product_id: row.product_id
+            const quantity = Number(row.quantity);
+            const active = Number(batches[0]?.quantity ?? 0);
+            const waiting = batches.slice(1).reduce((sum, batch) => sum + Number(batch.quantity), 0);
+            const formatQuantity = value => quantityDisplay(value.toLocaleString("en", { maximumFractionDigits: 3 }), row.unit);
+            inventoryMetrics(body, [
+                ["Total Quantity", formatQuantity(quantity)],
+                ["Active Quantity", formatQuantity(active)],
+                ["Waiting Quantity", formatQuantity(waiting)]
+            ]);
+            const showExpiry = batches.some(batch => batch.expiry_date);
+            table(card(body, "Warehouse Batches"), batches.map((batch, index) => ({
+                batch_id: batch.batch_id, supplier: batch.supplier,
+                purchase_price: batch.unit_cost, sale_price: batch.sale_price,
+                qty: batch.quantity, status: index === 0 ? "Active" : "Waiting",
+                ...(showExpiry ? { expiry_date: batch.expiry_date } : {})
+            })));
+
+            const admin=user.role==="ADMIN";
+            if (!admin && row.stock_status==="Not stocked") return;
+            const definitions=admin ? { location:"text",maximum_stock:"integer",low_stock_alarm:"integer" }
+                : { location:"text" };
+            const edit=form(body,"Stock Details",definitions,async data => {
+                if (admin) validateWarehouseLimit(row.quantity,0,data.maximum_stock,data.low_stock_alarm,row.unit,true);
+                await mutate(admin ? "inventory/location-limits" : "inventory/edit",{
+                    ...data,shop_id:row.shop_id,product_id:row.product_id
                 });
-            }, { ...row, updated_at: row.updated_at?.replace(" ", "T") },
-            ["location", "updated_at"]);
-            edit.elements.updated_at.step = 1;
+            },{ location:row.location,maximum_stock:row.max_quantity,low_stock_alarm:row.alarm },
+            Object.keys(definitions),element => {
+                if (!admin) return;
+                for (const key of ["maximum_stock","low_stock_alarm"]) {
+                    quantityUnit(element.elements[key],row.unit);
+                    element.elements[key].min=key==="maximum_stock" ? element.elements[key].step : 0;
+                }
+                element.elements.maximum_stock.placeholder="Unlimited";
+            });
+
+            if (row.updated_at) edit.append(node("p", "Updated At: " + row.updated_at, "wide"));
         }
 
         function renderWarehouseRows() {
             const query = warehouseFilters.q.toLowerCase();
-            const visible = stockedRows.filter(row =>
+            const visible = rows.filter(row =>
                 (!warehouseFilters.status || row.stock_status === warehouseFilters.status)
                 && matchesCategory(row, warehouseFilters.category)
                 && [row.product, row.product_id].some(value => String(value ?? "").toLowerCase().includes(query)));
             results.replaceChildren();
-            table(results, visible, { key: "product", open: openWarehouseProduct, buttons: (row) => {
+            table(results, visible.map(row => ({
+                ...warehouseColumns(row), raw:row
+            })), { tableClass:"warehouse-inventory-table", key:"product", open:row=>openWarehouseProduct(row.raw), buttons: ({ raw:row }) => {
                 const actions = [button("Edit",
                     () => openWarehouseProduct(row))];
                 if (user.role === "ADMIN" && row.stock_status !== "Not stocked") {
@@ -1724,14 +2151,12 @@ async function staffTab(tab, rows, pageVersion) {
                 actions.unshift(button("Add Stock", () => load("purchase", row.product_id), "add-stock-button"));
                 group.append(...actions);
                 return [group];
-            } }, ["shop_id", "shop"]);
+            } }, ["raw"]);
         }
         renderWarehouseRows();
     } else {
         table(card(content), rows);
     }
-    const productRows = tab === "damage" ? await request("products/list") : [];
-    if (version !== pageVersion) return;
     const base = { shop_id: choices(options.shops), product_id: choices(productRows), quantity: "integer" };
     const warehouses = choices(options.shops.filter((shop) => Number(shop.warehouse) === 1));
     if (tab === "inventory" && warehouses.length === 0) {
@@ -1744,28 +2169,29 @@ async function staffTab(tab, rows, pageVersion) {
             byId("purchaseNewProduct")?.querySelector('[name="name"]')?.focus();
         }, "primary"));
         if (user.role === "ADMIN") form(content, "Add category", {
-            name: "text", parent_id: [["", "Top-level category"], ...choices(options.categories)]
+            name: "text", parent_id: categoryPicker("Top-level category")
         }, (data) => mutate("products/category", data), {}, ["parent_id"]);
         if (user.role === "ADMIN" && options.categories.length) {
             const deleteCategory = form(content, "Delete category", {
-                category_id: [["", "Select a category"], ...options.categories.map(category =>
-                    [category.id, category.name + " (#" + category.id + ")"])]
+                category_id: categoryPicker("Select a category", true)
             }, async data => {
                 const category = options.categories.find(item => String(item.id) === data.category_id);
                 if (!category || !confirm("Delete category " + category.name + "?")) return;
                 await mutate("products/delete-category", data, false);
                 if (String(filters.category) === data.category_id) filters.category = "";
                 await load("inventory");
-                byId("status").textContent = "Category deleted.";
+                labelText(byId("status"), "Category deleted.");
             });
-            deleteCategory.querySelector('button[type="submit"]').textContent = "Delete";
+            const deleteButton = deleteCategory.querySelector('button[type="submit"]');
+            labelText(deleteButton, "Delete");
+            deleteButton.dataset.actionIcon = "delete";
         }
     }
     if (tab === "damage") {
         const stocks = await request("inventory/list");
         if (version !== pageVersion) return;
         const element = form(content, "Record damaged products", { ...base, reason: "text" },
-            (data) => mutate("damage/add", data));
+            transactionSubmit("damage/add"));
         const hint = node("p", "", "wide");
         element.prepend(hint);
         function stockHint() {
@@ -1773,30 +2199,114 @@ async function staffTab(tab, rows, pageVersion) {
                 row.product_id == element.elements.product_id.value && row.shop_id == element.elements.shop_id.value);
             const product = productRows.find((row) => row.id == element.elements.product_id.value);
             quantityUnit(element.elements.quantity, product?.unit);
-            hint.textContent = "Available: " + (stock?.quantity ?? 0) + " " + (product?.unit ?? "pcs") +
-                (product ? " · Cost: " + product.cost + " AFG" : "");
+            const message = product ? "Available: {0} · Cost: {1}" : "Available: {0}";
+            labelText(hint, message, quantityDisplay(stock?.quantity ?? 0, product?.unit ?? "pcs"), product?.cost + " AFG");
         }
         element.addEventListener("change", stockHint);
         stockHint();
     }
 }
 
-// Render profit and loss totals and report controls from server data.
+function historyChart(history, dateFormat = { weekday: "short" }) {
+    const chart = node("div", undefined, "line-chart");
+    if (history.length) {
+        const peak = Math.max(1, ...history.map(day => Number(day.revenue)));
+        const scale = 10 ** Math.floor(Math.log10(peak));
+        const ceiling = Math.ceil(peak / scale) * scale;
+        const floor = Math.min(0, ...history.map(day => Number(day.revenue)));
+        const yAt = value => 142 - (value - floor) / (ceiling - floor) * 124;
+        const ticks = Array.from({ length: 5 }, (_, tick) =>
+            (floor + (ceiling - floor) * tick / 4).toLocaleString("en", { maximumFractionDigits: 2 }));
+        const plotStart = Math.max(52, 12 + Math.max(...ticks.map(label => label.length)) * 10);
+        const plotEnd = 422;
+        const points = history.map((day, index) => [
+            plotStart + index * (plotEnd - plotStart) / Math.max(1, history.length - 1),
+            yAt(Number(day.revenue))
+        ]);
+        const svgElement = (tag, attributes, label) => {
+            const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
+            for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+            if (label !== undefined) element.textContent = label;
+            return element;
+        };
+        const chartLabel = history.map(day => day.sale_day + ": " + day.revenue + " AFN").join(", ");
+        const graph = svgElement("svg", { viewBox: "0 0 448 174", role: "img", "aria-label": chartLabel });
+        ticks.forEach((label, tick) => {
+            const y = 142 - tick * 31;
+            graph.append(svgElement("line", { x1: plotStart, x2: plotEnd, y1: y, y2: y, class: "sales-grid-line" }));
+            graph.append(svgElement("text", { x: plotStart - 8, y: y + 5, "text-anchor": "end" }, label));
+        });
+        const coordinates = points.map(point => point.join(",")).join(" ");
+        graph.append(svgElement("polygon", { points: plotStart + "," + yAt(0) + " " + coordinates + " " + points.at(-1)[0] + "," + yAt(0), class: "sales-area" }));
+        graph.append(svgElement("polyline", { points: coordinates, class: "sales-line" }));
+        const weekdays = new Intl.DateTimeFormat("en", {
+            ...dateFormat, timeZone: "UTC", calendar: "gregory"
+        });
+        points.forEach(([x, y], index) => {
+            const dot = svgElement("circle", { cx: x, cy: y, r: 3.5, class: "sales-point" });
+            dot.append(svgElement("title", {}, history[index].sale_day + " · " + history[index].revenue + " AFN"));
+            const tick = svgElement("text", { x, y: 163, "text-anchor": "middle", class: "chart-date" });
+            labelText(tick, weekdays.format(new Date(history[index].sale_day + "T00:00:00Z")));
+            graph.append(dot, tick);
+        });
+        const plot = node("div", undefined, "line-chart-plot");
+        plot.tabIndex = 0;
+        plot.setAttribute("role", "region");
+        plot.setAttribute("aria-label", "Chart plot");
+        plot.append(graph);
+        chart.append(plot);
+    } else {
+        chart.append(node("p", "No sales history found.", "empty"));
+    }
+    return chart;
+}
+
+function profitPeriodChange(value, previous) {
+    const current = Number(value);
+    const baseline = Number(previous);
+    if (value == null || value === "" || !Number.isFinite(current) || !Number.isFinite(baseline)
+        || baseline <= 0 || current < 0) return undefined;
+    return ((current - baseline) / baseline) * 100;
+}
+
+function profitLabel(tone, label, definition) {
+    const row = node("div", undefined, "profit-label");
+    row.dataset.profitTone = tone;
+    const icon = node("span", undefined, "profit-icon");
+    icon.setAttribute("aria-hidden", "true");
+    const text = node("div");
+    text.append(node(definition ? "strong" : "span", label));
+    if (definition) text.append(node("p", definition));
+    row.append(icon, text);
+    return row;
+}
+
 function profitDashboard(report) {
-    const { summary, transactions, date } = report;
-    const netAmount = Number(summary.net_profit) - Number(summary.net_loss);
-    const netLabel = netAmount < 0 ? "Net Loss" : "Net Profit";
+    const { summary, transactions, date, trend = [] } = report;
+    const net = row => Number(row.net_profit) - Number(row.net_loss);
     const money = value => Number(value).toLocaleString("en", { maximumFractionDigits: 2 }) + " AFN";
-    const intro = node("div", undefined, "overview-intro profit-intro");
-    intro.append(node("p", "Dashboard › Finance › Profit & Loss"));
     const {date: reportDate, sales_count, purchase_count, expense_count, damaged_count, ...exportAmounts} = summary;
-    reportActions(intro, "Profit & Loss report", [exportAmounts], filters.period + " · " + reportDate);
-    content.append(intro);
-    inventoryMetrics(content, [
-        ["Revenue", money(summary.revenue)], ["Cost of Sold Items", money(summary.cost_of_sold_items)],
-        ["Gross Profit", money(summary.gross_profit)], ["Operating Expenses", money(summary.operating_expenses)],
-        [netLabel, money(netAmount)]
-    ]);
+    reportActions(byId("page-actions"), "Profit & Loss report", [exportAmounts], filters.period + " · " + reportDate);
+    const periodName = { day: "Daily", month: "Monthly", year: "Yearly" }[filters.period];
+    const previousPeriodLabel = { day: "day", month: "month", year: "year" }[filters.period];
+    const periodLength = { day: 10, month: 7, year: 4 }[filters.period];
+    const prior = date.slice(0, periodLength) < todayInKabul().slice(0, periodLength)
+        && trend.at(-1)?.date === date ? trend.at(-2) : null;
+    const metrics = [
+        ["revenue", "Revenue", summary.revenue, prior?.revenue, "Income from completed sales."],
+        ["cost", "Cost of Sold Items", summary.cost_of_sold_items, prior?.cost_of_sold_items, "Purchase cost of the items sold."],
+        ["gross", "Gross Profit", summary.gross_profit, prior?.gross_profit, "Revenue minus cost of sold items."],
+        ["operating", "Operating Expenses", summary.operating_expenses, prior?.operating_expenses, "Costs of running the business."],
+        [net(summary) < 0 ? "loss" : "net", net(summary) < 0 ? "Net Loss" : "Net Profit",
+            net(summary), prior ? net(prior) : null, "Gross profit minus operating expenses and damage. A negative result is a net loss."]
+    ];
+    inventoryMetrics(content, metrics.map(([, label, value, previous]) => [
+        label, money(value), profitPeriodChange(value, previous),
+        "Change from the previous " + previousPeriodLabel
+    ]));
+    Array.from(content.lastElementChild.children).forEach((tile, index) => {
+        tile.dataset.profitTone = metrics[index][0];
+    });
     content.lastElementChild.classList.add("profit-metrics");
 
     const controls = node("div", undefined, "profit-controls");
@@ -1812,31 +2322,66 @@ function profitDashboard(report) {
     content.append(controls);
 
     const grid = node("div", undefined, "profit-layout");
-    const periodName = { day: "Daily", month: "Monthly", year: "Yearly" }[filters.period];
+    const [revenueMetric, cost, gross, operating, netMetric] = metrics;
     const totals = [
-        ["Revenue", summary.revenue], ["Cost of Sold Items (COGS)", summary.cost_of_sold_items],
-        ["Gross Profit", summary.gross_profit], ["Operating Expenses", summary.operating_expenses],
-        ["Damage / Loss", summary.damage],
-        ["Expenses after Gross Profit", Number(summary.operating_expenses) + Number(summary.damage)],
-        [netLabel, netAmount]
+        revenueMetric, ["cost", "Cost of Sold Items (COGS)", cost[2]],
+        gross, operating, ["damage", "Damage / Loss", summary.damage],
+        ["expenses", "Expenses after Gross Profit", Number(summary.operating_expenses) + Number(summary.damage)],
+        netMetric
     ];
     const summaryCard = card(grid, "Profit & Loss Summary (" + periodName + ")");
     summaryCard.classList.add("profit-summary");
-    table(summaryCard, totals.map(([description, amount]) => ({ description, amount_afn: money(amount) })));
+    table(summaryCard, totals.map(([tone, description, amount]) => ({
+        tone, description, amount_afn: money(amount)
+    })), {
+        cell: (key, row) => key === "description" ? profitLabel(row.tone, row.description) : null
+    }, ["tone"]);
 
-    const terms = card(grid, "Key Terms");
+    const charts = node("div", undefined, "profit-charts");
+    grid.append(charts);
+    const chart = card(charts);
+    const metric = input("profitTrend", [["gross_profit", "Gross Profit"], ["net", "Net Profit / Loss"], ["revenue", "Revenue"]]);
+    metric.setAttribute("aria-label", "Profit trend metric");
+    const plot = node("div");
+    const render = () => {
+        const labels = filters.period === "year" ? { year: "numeric" }
+            : filters.period === "month" ? { month: "short" } : { weekday: "short" };
+        plot.replaceChildren(historyChart(trend.map(point => ({
+            sale_day: point.date, revenue: metric.value === "net" ? net(point) : point[metric.value]
+        })), labels));
+    };
+    metric.addEventListener("change", render);
+    const chartHeading = node("div", undefined, "profit-chart-heading");
+    chartHeading.append(node("h2", "Profit Trend"), metric);
+    chart.append(chartHeading, plot);
+    render();
+
+    const comparison = card(charts, "Revenue vs. Cost & Profit");
+    const comparisonBody = node("div", undefined, "profit-comparison");
+    const ring = node("div", undefined, "overview-ring");
+    const center = node("div");
+    center.append(node("strong", money(summary.revenue)), node("small", "Revenue"));
+    ring.append(center);
+    const revenue = Number(summary.revenue);
+    if (revenue > 0) {
+        const costs = Math.max(0, Math.min(100, 100 * Number(summary.cost_of_sold_items) / revenue));
+        ring.style.background = "conic-gradient(var(--chart-2) " + costs + "%, var(--chart-0) " + costs + "%)";
+    }
+    const values = node("dl");
+    for (const [tone, label, amount] of totals.filter((_, index) => [0, 1, 2, 3, 6].includes(index))) {
+        const legend = node("dt");
+        legend.append(profitLabel(tone, label));
+        values.append(legend, node("dd", money(amount)));
+    }
+    comparisonBody.append(ring, values);
+    comparison.append(comparisonBody);
+
+    const terms = card(grid, "Key Terms (Explanation)");
     terms.classList.add("profit-terms");
-    for (const [label, definition] of [
-        ["Revenue", "Income from completed sales."],
-        ["Cost of Sold Items", "Purchase cost of the items sold."],
-        ["Gross Profit", "Revenue minus cost of sold items."],
-        ["Operating Expenses", "Costs of running the business."],
-        ["Net Profit / Loss", "Gross profit minus operating expenses and damage."]
-    ]) {
+    for (const [tone, label, , , definition] of metrics) {
         const term = node("div", undefined, "profit-term");
-        const explanation = node("div");
-        explanation.append(node("strong", label), node("p", definition));
-        term.append(explanation);
+        term.dataset.profitTone = tone;
+        term.append(profitLabel(tone, label, definition));
         terms.append(term);
     }
     content.append(grid);
@@ -1848,57 +2393,165 @@ function profitDashboard(report) {
     ]);
 }
 
-// Load today's overview and ignore outdated responses after navigation.
+function unalertedStockLocations(locations, alerts) {
+    const key = entry => entry.product_id + "/" + entry.shop_id;
+    const alerted = new Set(alerts.map(key));
+    return locations.filter(location => Number(location.quantity) > 0 && !alerted.has(key(location)));
+}
+
+function notSellableLocations(locations, alerts) {
+    return unalertedStockLocations(locations, alerts)
+        .filter(location => Number(location.sellable_quantity) === 0);
+}
+
+function shopInventoryStatus(stock) {
+    const products = new Map();
+    for (const location of stock) {
+        if (Number(location.warehouse) !== 0) continue;
+        const id = String(location.product_id);
+        if (!products.has(id)) products.set(id, { stock: 0, sellable: 0, stock_status: [] });
+        const product = products.get(id);
+        product.stock += Number(location.quantity);
+        product.sellable += Number(location.sellable_quantity);
+        product.stock_status.push(stockLocationStatus(location));
+    }
+    const counts = { "In stock": 0, "Low stock": 0, "Out of stock": 0, "Not sellable": 0 };
+    for (const product of products.values()) counts[productAvailability(product)]++;
+    return { total: products.size, counts };
+}
+
+function paymentOrderLabel(kind) {
+    switch (kind) {
+        case "SALE": return "Sales order";
+        case "PURCHASE": return "Purchase order";
+        default: return "Order payment";
+    }
+}
+
+function isShopFulfillment(label, storedShopNames) {
+    return label === "Shop fulfillment" && !storedShopNames.has(label);
+}
+
+function dashboardTransactions(operations) {
+    return [
+        ...operations.sales.map(row => ({ type: "Sale", reference: row.id, details: row.shop, amount: row.total, time: row.created_at })),
+        ...operations.received_purchases.map(row => ({ type: "Purchase", reference: row.id, details: row.product + " · " + row.supplier,
+            amount: row.subtotal ?? Number(row.quantity) * Number(row.unit_price), time: row.received_at })),
+        ...operations.payments.map(row => ({ type: "Payment", reference: row.order_id, details: paymentOrderLabel(row.kind), amount: row.amount, time: row.created_at })),
+        ...operations.stock_movements.map(row => ({ type: heading(row.kind.toLowerCase()), reference: null, details: row.product,
+            amount: Number(row.loss) || null, time: row.created_at }))
+    ].sort((first, second) => String(second.time).localeCompare(String(first.time)));
+}
+
 async function overview(current) {
-    const [profit, operations, notices] = await Promise.all([
+    const [profit, operations, notices, catalog, settings, stock] = await Promise.all([
         request("profit/list?period=day"),
         request("operations/list?period=day&overview=1"),
-        request("notifications/list?overview=1")
+        request("notifications/list?overview=1"), request("products/list"),
+        request("products/options"), request("products/batch-stock")
     ]);
     if (current !== version) return;
-    const intro = node("div", undefined, "overview-intro");
-    intro.append(node("p", "Welcome back, " + user.name));
-    reportActions(intro, "Dashboard report", { profit_and_loss: profit, sales: operations.sales.map(orderPaymentStatus), low_stock: notices.low_stock }, "Today");
-    content.append(intro);
+    byId("page-context").replaceChildren(node("p", "Welcome back, " + user.name));
+    reportActions(byId("page-actions"), "Dashboard report", { profit_and_loss: profit, sales: operations.sales.map(orderPaymentStatus), low_stock: notices.low_stock }, "Today");
+    const previousRevenue = Number(operations.sales_history?.at(-2)?.revenue);
+    const latestRevenue = Number(profit[0].revenue);
+    const revenueTrend = previousRevenue > 0 ? (latestRevenue - previousRevenue) / previousRevenue * 100
+        : previousRevenue === 0 && latestRevenue === 0 ? 0 : undefined;
     inventoryMetrics(content, [
-        ["Revenue Today", display("revenue", profit[0].revenue)],
+        ["Revenue Today", display("revenue", profit[0].revenue), revenueTrend],
         ["Sales Today", operations.sales.length],
         ["Net Profit Today", (profit[0].net_profit - profit[0].net_loss).toFixed(2) + " AFN"],
-        ["Low-Stock Alerts", notices.low_stock.length]
+        ["Low-Stock Alerts (All Locations)", notices.low_stock.length]
     ]);
     const shortcuts = card(content, "Quick Actions");
+    shortcuts.classList.add("overview-quick");
     const buttons = node("div", undefined, "actions overview-shortcuts");
     for (const tab of ["products", "sales", "purchase", "profit"]) buttons.append(button(titles[tab], () => load(tab)));
     shortcuts.append(buttons);
 
-    const lowStock = card(content, "Low Stock Products");
-    lowStock.classList.add("overview-alerts");
-    table(lowStock, notices.low_stock.slice(0, 4), {}, ["product_id", "shop_id"]);
-    lowStock.append(button("View all stock alerts →", () => load("notifications"), "link"));
+    const panels = node("div", undefined, "overview-panels");
+    content.append(panels);
+    const salesPanel = card(panels, "Sales Overview (Last 7 Days)");
+    const history = operations.sales_history ?? [];
+    salesPanel.append(historyChart(history));
 
-    const transactions = [
-        ...operations.sales.map(row => ({ type: "Sale", reference: row.id, details: row.shop, amount: row.total, time: row.created_at })),
-        ...operations.received_purchases.map(row => ({ type: "Purchase", reference: row.id, details: row.product + " · " + row.supplier,
-            amount: Number(row.quantity) * Number(row.unit_price), time: row.received_at })),
-        ...operations.payments.map(row => ({ type: "Payment", reference: row.order_id, details: "Sales order", amount: row.amount, time: row.created_at })),
-        ...operations.stock_movements.map(row => ({ type: heading(row.kind.toLowerCase()), reference: null, details: row.product,
-            amount: Number(row.loss) || null, time: row.created_at }))
-    ].sort((first, second) => String(second.time).localeCompare(String(first.time)));
-    table(card(content, "Today's Transactions"), transactions.slice(0, 8), {
-        cell: (key, row) => key === "reference" && row.type === "Sale"
-            ? button(String(row.reference), () => orderDetail("sales", row.reference), "link") : null
+    const inventory = card(panels, "Inventory Status (Shops)");
+    const { total: trackedProducts, counts: stockCounts } = shopInventoryStatus(stock);
+    const statuses = Object.keys(stockCounts);
+    inventory.append(node("p", "Each product tracked at a retail shop is counted once across all shops.", "overview-scope"));
+    const statusPanel = node("div", undefined, "overview-status");
+    const ring = node("div", undefined, "overview-ring");
+    let boundary = 0;
+    const stops = statuses.map((status, index) => {
+        const start = boundary;
+        boundary += trackedProducts ? stockCounts[status] / trackedProducts * 100 : 0;
+        return "var(--chart-" + index + ") " + start + "% " + boundary + "%";
     });
+    if (trackedProducts) ring.style.background = "conic-gradient(" + stops.join(", ") + ")";
+    const ringLabel = node("div");
+    ringLabel.append(node("strong", String(trackedProducts)), node("small", "Products"));
+    ring.append(ringLabel);
+    const legend = node("ul", undefined, "overview-legend");
+    statuses.forEach((status, index) => {
+        const entry = node("li", status + " · " + stockCounts[status]);
+        entry.style.setProperty("--legend-color", "var(--chart-" + index + ")");
+        legend.append(entry);
+    });
+    statusPanel.append(ring, legend);
+    inventory.append(statusPanel);
+
+    const lowStock = card(panels, "Stock Alerts (All Locations)");
+    lowStock.classList.add("overview-alerts");
+    lowStock.append(node("p", "Alerts are counted per location, including warehouses and zero stock.", "overview-scope"));
+    table(lowStock, notices.low_stock.slice(0, 4), {}, ["product_id", "shop_id"]);
+    lowStock.append(button("View all stock alerts →", () => load("notifications"), "link", true));
+
+    const transactions = dashboardTransactions(operations);
+    const bottom = node("div", undefined, "overview-bottom");
+    content.append(bottom);
+    const storedShopNames = new Set(settings.shops.map(shop => shop.name));
+    const transactionPanel = card(bottom, "Today's Transactions");
+    transactionPanel.classList.add("overview-transactions");
+    table(transactionPanel, transactions.slice(0, 8), {
+        cell: (key, row) => {
+            if (key === "reference" && row.type === "Sale")
+                return button(String(row.reference), () => orderDetail("sales", row.reference), "link");
+            if (key === "details" && row.type === "Sale" && isShopFulfillment(row.details, storedShopNames)) return node("span", row.details);
+            return null;
+        }
+    });
+    if (!transactions.length) {
+        const columns = ["Type", "Reference", "Details", "Amount", "Time"];
+        const wrap = node("div", undefined, "table-wrap");
+        const grid = node("table");
+        const header = grid.createTHead().insertRow();
+        columns.forEach(label => header.append(node("th", label)));
+        wrap.append(grid);
+        const empty = transactionPanel.querySelector(".empty");
+        if (empty) {
+            labelText(empty, "No records found for today.");
+            empty.before(wrap);
+        }
+    }
+    inventoryMetrics(bottom, [
+        ["Total Products", catalog.length],
+        ["Total Shops", settings.shops.filter(shop => Number(shop.warehouse) === 0).length],
+        ["Total Suppliers", settings.suppliers.length]
+    ]);
 }
 
-// Load the requested tab and ignore outdated asynchronous responses.
 async function load(tab, purchaseProductId = null, purchaseShopId = null) {
     const current = ++version;
     activeTab = tab;
+    document.body.classList.remove("showing-product");
     document.body.dataset.view = tab;
+    byId("page-actions").replaceChildren();
+    byId("page-context").replaceChildren();
     content.replaceChildren();
-    byId("status").textContent = "Loading…";
-    byId("title").textContent = tab === "cart" ? "Cart" :
+    labelText(byId("status"), "Loading…");
+    const title = tab === "cart" ? "Cart" :
         tab === "customers" && user.role === "CUSTOMER" ? "My account" : titles[tab];
+    labelText(byId("title"), title);
 
     for (const item of byId("tabs").querySelectorAll("[data-tab]")) {
         const selected = item.dataset.tab === tab;
@@ -1906,11 +2559,25 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
         const group = item.closest("details");
         if (selected && group) group.open = true;
     }
+    if (tab !== "overview" && user.role !== "CUSTOMER") {
+        const tabButton = byId("tabs").querySelector("[aria-current]");
+        const group = tabButton?.closest("details")?.dataset.groupLabel;
+        if (group) {
+            const path = node("div", undefined, "page-breadcrumb");
+            path.setAttribute("role", "navigation");
+            path.setAttribute("aria-label", "Breadcrumb");
+            if (user.role === "ADMIN") path.append(button("Dashboard", () => load("overview"), "link", true));
+            const currentPage = node("span", title);
+            currentPage.setAttribute("aria-current", "page");
+            path.append(node("span", group), currentPage);
+            byId("page-context").append(path);
+        }
+    }
     try {
         if (tab === "overview") {
             await overview(current);
         } else if (tab === "cart") {
-            renderCart();
+            await renderCart();
         } else {
             const query = new URLSearchParams({ q: filters.q, period: filters.period });
             if (tab === "profit") {
@@ -1920,12 +2587,12 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
             if (tab === "inventory") query.set("warehouse", "1");
             if (tab === "products" && filters.category) query.set("category_id", filters.category);
             if (tab === "products" && user.role === "CUSTOMER" && filters.shop) query.set("shop_id", filters.shop);
-            const isStaff = user.role !== "CUSTOMER";
-            const staffProductView = tab === "products" && isStaff;
-            const [records, settings, stocks] = await Promise.all([
+            const [records, settings, stocks, notices] = await Promise.all([
                 request(tab + "/list?" + query),
-                isStaff || tab === "products" ? request("products/options") : null,
-                staffProductView ? request("products/batch-stock") : null
+                user.role !== "CUSTOMER" || tab === "products" ? request("products/options") : null,
+                tab === "products" && user.role !== "CUSTOMER" ? request("products/batch-stock") : null,
+                tab === "products" && user.role !== "CUSTOMER" && filters.stockStatus === "Not sellable"
+                    ? request("notifications/list?overview=1") : null
             ]);
             if (current !== version) return;
             const rows = ["sales", "purchase"].includes(tab) ? records.map(orderPaymentStatus) : records;
@@ -1935,11 +2602,21 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
                 throw new Error("This server is running an older backend. Close the old START.bat window, start the updated project, and open the address printed in that window.");
             }
             if (tab === "products") {
-                products(stocks ? productStockRows(rows, stocks, filters.shop) : rows);
+                if (notices) {
+                    const byId = new Map(rows.map(row => [String(row.id), row]));
+                    const locations = notSellableLocations(stocks, notices.low_stock)
+                        .filter(location => !filters.shop || String(location.shop_id) === String(filters.shop));
+                    products(locations.flatMap(location => {
+                        const product = byId.get(String(location.product_id));
+                        return product ? productStockRows([product], stocks, location.shop_id, true) : [];
+                    }), productStockRows(rows, stocks, filters.shop));
+                } else {
+                    products(stocks ? productStockRows(rows, stocks, filters.shop) : rows);
+                }
             }
             else if (["customers", "employees", "admins"].includes(tab)) await accounts(tab, rows);
             else if (tab === "notifications") sections(content, rows);
-            else if (tab === "batches") table(card(content), rows);
+            else if (tab === "batches") batchTable(card(content),rows);
             else if (tab === "returns") customerReturns(card(content), rows);
             else if (tab === "supplier-returns") await supplierReturns(rows, current);
             else if (tab === "transfers") {
@@ -1962,8 +2639,8 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
                 }, data => submit({ ...data, ...orderLinePayload(lines,data.target_shop,stock) }),
                 {}, ["reason", "notes"], element => {
                     const { shop_id: source, target_shop: destination } = element.elements;
-                    source.closest("label").firstChild.textContent = "Source Shop";
-                    destination.closest("label").firstChild.textContent = "Destination Shop";
+                    localizeCaption(source.closest("label").firstChild, "Source Shop");
+                    localizeCaption(destination.closest("label").firstChild, "Destination Shop");
                     const updateDestinations = () => {
                         for (const option of destination.options) option.disabled = option.value === source.value;
                         if (source.value === destination.value)
@@ -1999,7 +2676,7 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
                 table(card(content), rows);
                 form(content, "Record expense", {
                     shop_id: choices(options.shops), description: "text", amount: "money", expense_date: "date"
-                }, data => mutate("expenses/add", data));
+                }, transactionSubmit("expenses/add"));
             }
             else if (["sales", "purchase"].includes(tab)) await orderTab(tab, rows, current, purchaseProductId, purchaseShopId);
             else await staffTab(tab, rows, current);
@@ -2007,9 +2684,11 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
                 const period = ["profit", "operations"].includes(tab)
                     ? { day: "Today", month: "This month", year: "This year" }[filters.period] : "";
                 const reportRows = tab === "inventory"
-                    ? rows.filter(row => row.stock_status !== "Not stocked").map(({ shop_id, shop, ...row }) => row)
+                    ? rows.map(row => ({
+                        ...warehouseColumns(row), actions:warehouseActions(row).join(" / ")
+                    }))
                     : rows;
-                reportActions(content, titles[tab] + " report", reportRows, period);
+                reportActions(byId("page-actions"), titles[tab] + " report", reportRows, period);
             }
         }
         if (current === version) byId("status").textContent = "";
@@ -2018,11 +2697,12 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
     }
 }
 
-// Load the authenticated role, build navigation and start dashboard refresh checks.
 async function initialize() {
     user = await request("auth/list");
     const identity = node("div", undefined, "identity-text");
-    identity.append(node("strong", user.name), node("small", heading(user.role.toLowerCase())));
+    const name = node("strong");
+    name.textContent = user.name;
+    identity.append(name, node("small", heading(user.role.toLowerCase())));
     byId("identity").replaceChildren(identity);
     const tabs = user.role === "CUSTOMER" ? ["products", "cart", "sales", "customers"] :
         ["products", "inventory", "batches", "sales", "returns", "supplier-returns", "purchase", "transfers", "suppliers", "customers", "damage", "operations"];
@@ -2056,7 +2736,9 @@ async function initialize() {
             const visibleTabs = entries.filter(tab => tabs.includes(tab));
             if (!visibleTabs.length) continue;
             const group = node("details", undefined, "sidebar-group");
+            group.dataset.groupLabel = label;
             const links = node("div", undefined, "sidebar-group-links");
+            if (label === "Inventory") group.open = true;
             group.append(node("summary", label), links);
             for (const tab of visibleTabs) addTab(links, tab);
             navigation.append(group);
@@ -2067,12 +2749,11 @@ async function initialize() {
         const notices = await request("notifications/list");
         const count = Object.values(notices).reduce((sum, list) => sum + list.length, 0);
         const notification = byId("notifications");
-        notification.textContent = count ? "Notifications (" + count + ")" : "Notifications";
+        labelText(notification, count ? "Notifications (" + count + ")" : "Notifications");
     }
     await updateNotifications();
     setInterval(() => updateNotifications().catch(() => {}), 30000);
 
-    // Refresh only if server data changed and the user is not editing a form or dialog.
     let displayedRevision = (await request("revision/list").catch(() => ({}))).revision;
     let editedVersion = -1;
     let syncing = false;
@@ -2085,7 +2766,7 @@ async function initialize() {
             const { revision } = await request("revision/list");
             if (tabVersion !== version || detail.open || editedVersion === version) return;
             if (displayedRevision != null && revision !== displayedRevision) {
-                await load(activeTab);
+                if (activeTab !== "cart") await load(activeTab);
                 await updateNotifications();
             }
             displayedRevision = revision;
@@ -2109,3 +2790,58 @@ byId("logout").onclick = async () => {
     }
 };
 initialize().catch(showError);
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

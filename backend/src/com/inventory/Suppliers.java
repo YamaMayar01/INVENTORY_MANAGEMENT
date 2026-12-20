@@ -27,37 +27,34 @@ class Suppliers {
         admin(user);
 
         if (action.equals("add")) {
-            return add(db, data);
+            return save(db, data, null);
         }
 
         if (action.equals("edit")) {
-            String name = field(data, "name").strip();
-            if (name.isEmpty() || name.length() > 120) {
-                throw new Problem(400, "Enter a supplier name of 1 to 120 characters.");
-            }
-            int changed = update(db, """
-                UPDATE IMS_SUPPLIER SET name=?, phone=?, email=?, address=? WHERE id=?
-                """, name, data.get("phone"), data.get("email"), data.get("address"), id(data, "id"));
-            if (changed != 1) throw new Problem(404, "Supplier not found.");
-            return ok();
+            return save(db, data, id(data, "id"));
         }
 
         if (action.equals("delete")) {
-            try {
-                if (update(db, "DELETE FROM IMS_SUPPLIER WHERE id=?", id(data, "id")) != 1) {
-                    throw new Problem(404, "Supplier not found.");
-                }
-            } catch (SQLException error) {
-                if (error.getErrorCode() == 2292)
-                    throw new Problem(409, "This supplier is linked to inventory or orders and cannot be deleted.");
-                throw error;
-            }
-            return ok();
+            return delete(db, id(data, "id"));
         }
 
         return unknown();
     }
 
+
+    private static Object delete(Connection db, long supplier) throws SQLException {
+        int deleted;
+        try {
+            deleted = update(db, "DELETE FROM IMS_SUPPLIER WHERE id=?", supplier);
+        } catch (SQLException error) {
+            if (error.getErrorCode() == 2292) {
+                throw new Problem(409, "This supplier is linked to inventory or order records and cannot be deleted.");
+            }
+            throw error;
+        }
+        if (deleted == 0) throw new Problem(404, "Supplier not found.");
+        return ok();
+    }
 
     // Show all suppliers
     static Object list(Connection db)
@@ -171,27 +168,27 @@ class Suppliers {
     }
 
 
-    // Add new supplier
-    static Object add(Connection db,
-                      Map<String, String> data)
-                      throws SQLException {
+    private static Object save(Connection db, Map<String, String> data, Long supplier) throws SQLException {
+        String name = field(data, "name").strip();
+        String phone = Integrity.optionalContact(data, "phone");
+        String email = Integrity.optionalContact(data, "email");
+        String address = data.getOrDefault("address", "").strip();
 
-        String name = field(data, "name");
+        if (name.isEmpty() || name.length() > 120) {
+            throw new Problem(400, "Enter a supplier name of 1 to 120 characters.");
+        }
+        if (address.length() > 300) {
+            throw new Problem(400, "Supplier address must be 300 characters or fewer.");
+        }
 
-        String phone = data.get("phone");
-
-        String email = data.get("email");
-
-        String address = data.get("address");
-
-        String sql = """
-            INSERT INTO IMS_SUPPLIER
-            (name, phone, email, address)
-            VALUES (?, ?, ?, ?)
-            """;
-
-        update(db, sql, name, phone, email, address);
-
+        if (supplier == null) {
+            update(db, "INSERT INTO IMS_SUPPLIER (name, phone, email, address) VALUES (?, ?, ?, ?)",
+                name, phone, email, address);
+        } else {
+            int changed = update(db, "UPDATE IMS_SUPPLIER SET name=?, phone=?, email=?, address=? WHERE id=?",
+                name, phone, email, address, supplier);
+            if (changed == 0) throw new Problem(404, "Supplier not found.");
+        }
         return ok();
     }
 }

@@ -29,7 +29,7 @@ document.getElementById("signupForm").addEventListener("submit", async (event) =
         });
         switchPanel(false);
         event.target.reset();
-        document.getElementById("loginMessage").textContent = "Account created. Sign in.";
+        window.imsI18n.label(document.getElementById("loginMessage"), "Account created. Sign in.");
     } catch (error) {
         document.getElementById("signupMessage").textContent = error.message;
     }

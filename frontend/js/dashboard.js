@@ -11,7 +11,7 @@ const titles = {
     batches: "Product Batches", transfers: "Stock Transfers", expenses: "Expenses", payroll: "Payroll"
 };
 const moneyColumns = new Set([
-    "price", "cost", "purchase_price", "sale_price", "unit_price", "subtotal", "total", "paid", "balance", "amount",
+    "price", "cost", "unit_price", "subtotal", "total", "paid", "balance", "amount",
     "loss", "damage", "revenue", "cost_of_sold_items", "gross_profit", "total_expenses", "net_profit",
     "net_loss", "net", "gross", "purchases", "unit_cost", "operating_expenses", "expenses"
 ]);
@@ -24,6 +24,7 @@ const filters = { q: "", category: "", period: "day" };
 const warehouseFilters = { q: "", category: "", status: "" };
 const cart = new Map();
 
+// Create elements using textContent rather than injecting HTML.
 function node(tag, text, className) {
     const element = document.createElement(tag);
     if (text !== undefined) element.textContent = text;
@@ -31,6 +32,7 @@ function node(tag, text, className) {
     return element;
 }
 
+// Run one asynchronous button action at a time and report errors.
 function button(text, action, className) {
     const element = node("button", text, className);
     element.type = "button";
@@ -62,24 +64,18 @@ function heading(key) {
 
 function display(key, value) {
     if (value == null) return "—";
-    if (key === "discount" && activeTab === "discounts") return value + "%";
-    if (key === "discount" && activeTab === "notifications") return value + "%";
-    if (!moneyColumns.has(key) && key !== "discount") return String(value);
-    const amount = String(value);
-    return /\sAF[NG]$/.test(amount) ? amount.replace(/AFG$/, "AFN") : amount + " AFN";
+    if (key === "discount" && ["discounts", "notifications"].includes(activeTab)) return value + "%";
+    return moneyColumns.has(key) || key === "discount" ? value + " AFG" : String(value);
 }
 
+// Render tables, optional actions, and stock status indicators.
 function table(parent, rows, actions = {}, hidden = []) {
     if (!rows.length) {
         parent.append(node("p", "No records found.", "empty"));
         return;
     }
     const keys = Object.keys(rows[0]).filter((key) => !hidden.includes(key));
-    const wrap = node("div", undefined, actions.tableClass ? "table-wrap " + actions.tableClass : "table-wrap");
-    if (actions.tableClass) {
-        wrap.tabIndex=0;
-        wrap.setAttribute("aria-label","Warehouse Inventory. Scroll horizontally to view all columns.");
-    }
+    const wrap = node("div", undefined, "table-wrap");
     const grid = node("table");
     const head = grid.createTHead().insertRow();
     for (const key of keys) head.append(node("th", heading(key)));
@@ -223,12 +219,14 @@ function categorySelect(definition, value) {
     return field;
 }
 
-
 function input(key, definition, value) {
-    let field;
     if (definition?.categoryPicker) {
-        field = categorySelect(definition, value);
-    } else if (Array.isArray(definition)) {
+        const field = categorySelect(definition, value);
+        field.name = key;
+        return field;
+    }
+    let field;
+    if (Array.isArray(definition)) {
         field = node("select");
         for (const [value, label] of definition) field.append(new Option(label, value));
     } else {
@@ -250,13 +248,14 @@ function fieldLabel(key) {
     return heading(key.replace(/_id$/, ""));
 }
 
+// Build forms from field definitions and submit their values.
 function form(parent, title, definitions, submit, values = {}, optional = [], extra) {
     const box = card(parent, title);
     const element = node("form");
     for (const [key, definition] of Object.entries(definitions)) {
         const label = node("label", fieldLabel(key));
-        const field = input(key, definition, values[key]);
-        if (!definition?.categoryPicker && values[key] != null) field.value = definition === "date" ? String(values[key]).slice(0, 10) : values[key];
+        const field = input(key, definition);
+        if (values[key] != null) field.value = definition === "date" ? String(values[key]).slice(0, 10) : values[key];
         field.required = !optional.includes(key);
         if (key === "password" || key === "confirm_password") field.autocomplete = "new-password";
         label.append(field);
@@ -285,6 +284,7 @@ function form(parent, title, definitions, submit, values = {}, optional = [], ex
     return element;
 }
 
+// Send a write request and refresh the current view when requested.
 async function mutate(path, data, refresh = true) {
     const result = await request(path, data);
     if (refresh) {
@@ -316,13 +316,14 @@ function search(parent, placeholder) {
     parent.append(row);
 }
 
+// Handle customer profile and staff account administration.
 async function accounts(tab, rows) {
     if (user.role === "CUSTOMER") {
         form(content, "My profile", { ...accountEdit, password: "password" }, (data) => mutate("customers/edit", data), rows[0], ["password"]);
         return;
     }
-    const staff = tab !== "customers";
-    const salaryFields = staff ? { monthly_salary: "money" } : {};
+    const isCustomerTab = tab === "customers";
+    const salaryFields = isCustomerTab ? {} : { monthly_salary: "money" };
     const salaryCell = (key, row) => key === "monthly_salary"
         ? node("span", row.monthly_salary == null ? "Not set" : Number(row.monthly_salary).toLocaleString("en") + " AFN")
         : null;
@@ -330,12 +331,12 @@ async function accounts(tab, rows) {
     search(box, "Search by name");
     const preview = async (row) => {
         const result = await request(tab + "/detail?id=" + row.id);
-        if (staff && !Object.hasOwn(result, "monthly_salary")) {
+        if (!isCustomerTab && !Object.hasOwn(result, "monthly_salary")) {
             throw new Error("Restart the Java server with START.bat and open its printed address to view or edit salaries.");
         }
         const body = openDetail(result.name);
         table(card(body), [result], { cell: salaryCell }, ["parent_id"]);
-        if (tab === "customers") {
+        if (isCustomerTab) {
             const history = await request("customers/history?id=" + row.id);
             sections(body, history);
             reportActions(body, "Customer purchase history " + result.name, history);
@@ -365,6 +366,7 @@ async function accounts(tab, rows) {
         {}, ["email", "phone", "address"]);
 }
 
+// Build search, category, shop and stock-status filters.
 function productFilters(parent) {
     const bar = node("form", undefined, "product-filters");
     const query = input("q", "search");
@@ -373,21 +375,34 @@ function productFilters(parent) {
     query.setAttribute("aria-label", "Search products");
 
     const addFilter = (name, label, values) => {
-        const fieldLabel = node("label", label);
-        const select = input(name, values, filters[name]);
-        if (!values.categoryPicker) select.value = String(filters[name] ?? "");
+        const labelElement = node("label", label);
+        const select = input(name, values);
+        select.value = String(filters[name] ?? "");
         select.addEventListener("change", () => bar.requestSubmit());
-        fieldLabel.append(select);
-        bar.append(fieldLabel);
+        labelElement.append(select);
+        bar.append(labelElement);
     };
+
+    const categories = [];
+    const appendCategories = (parentId, depth) => {
+        for (const category of options.categories.filter(item => item.parent_id == parentId)) {
+            categories.push([category.id, "\u00a0\u00a0".repeat(depth) + category.name]);
+            appendCategories(category.id, depth + 1);
+        }
+    };
+    appendCategories(null, 0);
 
     const searchButton = node("button", "Search");
     searchButton.type = "submit";
     const searchGroup = node("div", undefined, "product-search");
-    searchGroup.append(query, searchButton);
+    const clear = button("Clear filters", () => {
+        Object.assign(filters, { q: "", category: "", shop: "", stockStatus: "" });
+        load("products");
+    });
+    searchGroup.append(query, searchButton, clear);
     bar.append(searchGroup);
-    addFilter("category", "Category", categoryPicker("All categories"));
-    if (user.role !== "CUSTOMER") addFilter("shop", "Shop", [["", "All shops"],
+    addFilter("category", "Category", [["", "All categories"], ...categories]);
+    addFilter("shop", "Shop", [["", "All shops"],
         ...choices(options.shops.filter(shop => Number(shop.warehouse) === 0))]);
     if (user.role !== "CUSTOMER") addFilter("stockStatus", "Status", [
         ["", "All statuses"], ["In stock", "In stock"], ["Low stock", "Low stock"],
@@ -395,13 +410,14 @@ function productFilters(parent) {
     ]);
     bar.addEventListener("submit", event => {
         event.preventDefault();
-        Object.assign(filters, Object.fromEntries(new FormData(bar)));
+        Object.assign(filters, Object.fromEntries(new FormData(bar)), { q: query.value.trim() });
         load("products");
     });
     parent.append(bar);
 }
 
-function productStockRows(records, stocks, shopId, includeWarehouse = false) {
+// Combine product and location stock records without changing stock rules.
+function productStockRows(records, stocks, shopId) {
     const byProduct = new Map();
     for (const stock of stocks) {
         const id = String(stock.product_id);
@@ -415,15 +431,13 @@ function productStockRows(records, stocks, shopId, includeWarehouse = false) {
             Number(location.warehouse) === 1 && Number(location.quantity) > 0);
         const hasRetailStock = warehouseStock.some(location =>
             Number(location.warehouse) === 0 && Number(location.quantity) > 0);
-        if (!includeWarehouse && hasWarehouseStock && !hasRetailStock) return [];
-        const stockLocations = warehouseStock.filter(location => (includeWarehouse || Number(location.warehouse) === 0)
+        if (hasWarehouseStock && !hasRetailStock) return [];
+        const stockLocations = warehouseStock.filter(location => Number(location.warehouse) === 0
             && (!shopId || String(location.shop_id) === String(shopId)));
         if (shopId && !stockLocations.length) return [];
-        const inventoryLocations = stockLocations;
-        const inventoryQuantity = inventoryLocations.reduce((sum, location) => sum + Number(location.quantity), 0);
-        const prices = stockLocations.flatMap(location =>
-            [location.minimum_sale_price, location.maximum_sale_price].filter(price => price != null).map(Number));
-        if (!prices.length) prices.push(Number(product.price));
+        const inventoryQuantity = stockLocations.reduce((sum, location) => sum + Number(location.quantity), 0);
+        const prices = (stockLocations.length ? stockLocations : [product])
+            .map(location => Number(location.price ?? product.price));
         const minimum = Math.min(...prices);
         const maximum = Math.max(...prices);
         return [{
@@ -434,7 +448,7 @@ function productStockRows(records, stocks, shopId, includeWarehouse = false) {
             supplier: product.supplier,
             purchase_cost: currency.format(Number(product.cost)) + " AFN",
             sale_price: currency.format(minimum) + (minimum === maximum ? "" : "–" + currency.format(maximum)) + " AFN",
-            stock: stockLocations.reduce((total, location) => total + Number(location.quantity), 0),
+            stock: inventoryQuantity,
             total_inventory: inventoryQuantity,
             sellable: stockLocations.reduce((total, location) => total + Number(location.sellable_quantity), 0),
             shop: stockLocations.map(location => location.shop),
@@ -453,6 +467,7 @@ function productStockRows(records, stocks, shopId, includeWarehouse = false) {
     });
 }
 
+// Prepare transfers, purchases or approved stock corrections.
 function addStockButton(row) {
     return button("Restock", async () => {
         const current = await request("inventory/list");
@@ -485,7 +500,6 @@ function addStockButton(row) {
             ?? shops.find(shop => row.stock_locations.some(stock => String(stock.shop_id) === String(shop.id)))
             ?? shops.find(shop => Number(shop.warehouse) === 0) ?? shops[0];
 
-        const submitTransfer = transactionSubmit("transfers/add");
         const editor = form(controls, "Stock Movement", {
             target_shop: choices(shops),
             method: methods,
@@ -508,7 +522,7 @@ function addStockButton(row) {
                 });
                 return;
             }
-            await submitTransfer({
+            await mutate("transfers/add", {
                 shop_id: selected.slice("location:".length),
                 target_shop: target, product_id: row.id,
                 quantity: data.quantity, reason: data.reason ?? "", notes: data.notes
@@ -572,14 +586,13 @@ function addStockButton(row) {
                 stockTotals.append(metric);
             }
             const maxStock = byLocation.get(target.value)?.max_quantity;
-            const reduction = count;
             let error = "";
             if (transfer && !sourceId) error = "Choose a source location.";
             else if (transfer && sourceStock <= 0) error = "No stock is available at this source.";
             else if (transfer && count > sourceStock) error = "Quantity exceeds available source stock.";
             else if (transfer && maxStock != null && targetStock + count > Number(maxStock))
-                error = "Only " + amountLabel(Math.max(0, Number(maxStock) - targetStock)) + " can be transferred to this location.";
-            else if (correction && quantity.value && (reduction <= 0 || reduction > targetStock))
+                error = "This transfer would exceed the destination stock limit.";
+            else if (correction && quantity.value && (count <= 0 || count > targetStock))
                 error = "Use a transfer or purchase for increases. A correction must reduce the recorded stock.";
             quantity.setCustomValidity(error);
             submit.disabled = Boolean(error);
@@ -591,7 +604,7 @@ function addStockButton(row) {
             preview.replaceChildren(node("h2", "Stock Preview"));
 
             const valid = !error && !purchase && quantity.value && quantity.validity.valid && target.value;
-            const change = valid ? (transfer ? count : -reduction) : 0;
+            const change = valid ? (transfer ? count : -count) : 0;
             const nameOf = id => shops.find(shop => String(shop.id) === id)?.name ?? "—";
             const delta = value => value === 0 ? "—" : (value > 0 ? "+" : "") + amountLabel(value);
             const previewRows = [];
@@ -634,30 +647,11 @@ function addStockButton(row) {
     }, "add-stock-button");
 }
 
+// Sum either warehouse or retail stock.
 function quantityAtLocations(locations, warehouse) {
     return locations.filter(location => (Number(location.warehouse) === 1) === warehouse)
         .reduce((sum, location) => sum + Number(location.quantity), 0);
 }
-
-function batchTable(parent,batches,columns = batch => batch) {
-    const filters = node("div", undefined, "toolbar");
-    const results = node("div");
-    parent.append(filters,results);
-    const inStock = batches.filter(batch => Number(batch.quantity)>0);
-    const depleted = batches.filter(batch => Number(batch.quantity)===0);
-    const tabs = [["In Stock",inStock],["Depleted",depleted],["All Batches",batches]];
-    const buttons = tabs.map(([label,list]) => button(label + " (" + list.length + ")",() => show(list)));
-    function show(list) {
-        buttons.forEach((control,index) => control.classList.toggle("primary",tabs[index][1] === list));
-        results.replaceChildren();
-        table(results,list.map(batch => ({
-            ...columns(batch), batch_status: Number(batch.quantity)>0 ? "In Stock" : "Depleted"
-        })),{},["shop_id","warehouse","sale_eligible"]);
-    }
-    filters.append(...buttons);
-    show(inStock);
-}
-
 
 function inventoryMetrics(parent, values) {
     const grid = node("div", undefined, "cards product-metrics");
@@ -676,6 +670,7 @@ function productAvailability(row) {
     return row.stock_status.includes("Low stock") ? "Low stock" : "In stock";
 }
 
+// Render product summaries, catalog details, settings and customer actions.
 function products(rows, summaryRows = rows) {
     if (user.role !== "CUSTOMER") {
         const byUnit = new Map();
@@ -692,18 +687,27 @@ function products(rows, summaryRows = rows) {
     productFilters(box);
     if (user.role !== "CUSTOMER") box.classList.add("product-list");
     if (user.role === "CUSTOMER") {
-        table(box, rows, { buttons: row => [button("Choose quantity", () => openCustomerPurchase(row))] },
-            ["id", "active_quantity"]);
+        table(box, rows, { buttons: (row) => {
+            const available = () => roundCartQuantity(Number(row.quantity) - (cart.get(row.id)?.count ?? 0));
+            return [cartQuantityAction(row, "Add to cart", available, amount => {
+                if (cart.size && cart.values().next().value.shop_id !== row.shop_id)
+                    throw new Error("Place a separate order for each shop.");
+                const count = roundCartQuantity((cart.get(row.id)?.count ?? 0) + amount);
+                cart.set(row.id, { ...row, count });
+                byId("status").textContent = amount + " " + (row.unit ?? "pcs") + " added to cart.";
+                updateCartLabel();
+            })];
+        } }, ["id", "shop_id"]);
         return;
     }
-
+    const fields = {
+        name: "text", category_id: choices(options.categories), supplier_id: choices(options.suppliers),
+        cost: "money", price: "money", alarm: "integer"
+    };
     async function openProduct(row, initialView = "Batches") {
         const item = row.item;
         const requestVersion = version;
-        const query = new URLSearchParams({ product_id:item.id });
-        const [batches,locationDetails] = await Promise.all([
-            request("batches/list?" + query),request("inventory/detail?" + query)
-        ]);
+        const batches = await request("batches/list?" + new URLSearchParams({ product_id: item.id }));
         if (requestVersion !== version) return;
 
         content.replaceChildren();
@@ -713,6 +717,10 @@ function products(rows, summaryRows = rows) {
         header.append(button("Back to Products", () => load("products")), node("h2", item.name),
             node("p", "Category: " + row.category + " · Unit: " + row.unit + " · " + row.status));
         const locations = item.warehouse_stock;
+        const stockByShop = new Map(locations.map(location => [String(location.shop_id), location]));
+        const retailLocations = options.shops.filter(shop => Number(shop.warehouse) === 0).map(shop => ({
+            shop_id: shop.id, shop: shop.name, quantity: 0, ...stockByShop.get(String(shop.id))
+        }));
         const warehouse = quantityAtLocations(locations, true);
         const shops = quantityAtLocations(locations, false);
         inventoryMetrics(content, [["Warehouse", warehouse], ["Shops", shops], ["Total Inventory", warehouse + shops]]
@@ -723,99 +731,59 @@ function products(rows, summaryRows = rows) {
         const body = node("div");
         detailCard.append(navigation, body);
         const views = {
-            Batches: () => batchTable(body,batches,batch => ({
-                batch_id: batch.batch_id, supplier: batch.supplier, shop: batch.shop,
-                quantity: batch.quantity, unit: batch.unit, expiry_date: batch.expiry_date
-            })),
-            Locations: () => table(body, locationDetails.map(location => ({
-                location:location.location, location_type:Number(location.warehouse)===1 ? "Warehouse" : "Shop",
-                current_stock:location.current_stock, sellable_quantity:location.sellable_quantity,
-                low_stock_alarm:location.low_stock_alarm ?? "Not set",
-                maximum_stock:location.maximum_stock ?? "Unlimited",
-                remaining_capacity:location.remaining_capacity ?? "Unlimited",
-                stock_status:location.stock_status, shop_id:location.shop_id
-            })), user.role === "ADMIN" ? {
-                buttons: location => [button("Edit",() => {
-                    const modal = openDetail(item.name + " · " + location.location);
-                    const values = locationDetails.find(row => row.shop_id === location.shop_id);
-                    form(modal,"Stock Limits",{ low_stock_alarm:"integer", maximum_stock:"integer" },async data => {
-                        if (data.maximum_stock!=="" && Number(data.maximum_stock)<Number(values.current_stock)) {
-                            const amount=values.current_stock + " " + values.unit;
-                            throw new Error("Maximum Stock cannot be less than Current Stock. Current Stock is "
-                                + amount + ". Enter a maximum quantity of at least " + amount + ".");
-                        }
-                        if (data.maximum_stock !== "" && data.low_stock_alarm !== ""
-                            && Number(data.low_stock_alarm)>Number(data.maximum_stock))
-                            throw new Error("Low Stock Alarm cannot exceed Maximum Stock.");
-                        await mutate("inventory/location-limits",{
-                            ...data,product_id:item.id,shop_id:location.shop_id
-                        },false);
-                        detail.close();
-                        await openProduct(row,"Locations");
-                    },values,["low_stock_alarm","maximum_stock"],element => {
-                        for (const key of ["low_stock_alarm","maximum_stock"]) {
-                            quantityUnit(element.elements[key],item.unit);
-                            element.elements[key].min = key==="maximum_stock" ? element.elements[key].step : 0;
-                        }
-                        const maximum=element.elements.maximum_stock;
-                        maximum.placeholder="Unlimited";
-                        maximum.addEventListener("input",() => {
-                            const amount=values.current_stock + " " + values.unit;
-                            maximum.setCustomValidity(maximum.value!=="" && Number(maximum.value)<Number(values.current_stock)
-                                ? "Maximum Stock cannot be less than Current Stock. Current Stock is " + amount
-                                    + ". Enter a maximum quantity of at least " + amount + "." : "");
-                        });
-                    });
-                })]
-            } : {},["shop_id","warehouse","unit"]),
+            Batches: () => table(body, batches.map(batch => ({
+                batch_id: batch.batch_id, supplier: batch.supplier, shop: batch.shop, quantity: batch.quantity,
+                unit: batch.unit, unit_cost: batch.unit_cost, expiry_date: batch.expiry_date
+            }))),
+            Locations: () => table(body, locations.map(location => ({
+                shop: location.shop, stock: location.quantity, sellable: location.sellable_quantity,
+                alarm: location.alarm, maximum_quantity: Number(location.warehouse) === 0 ? location.max_quantity : null
+            }))),
             Pricing: () => {
-                const activeLocations = new Set();
-                const entries = batches.filter(batch => Number(batch.quantity)>0).map(batch => {
-                    const eligible = Number(batch.warehouse)===1 || Number(batch.sale_eligible)===1;
-                    let status = eligible ? "Waiting" : "Expired";
-                    if (eligible && !activeLocations.has(batch.shop_id)) {
-                        activeLocations.add(batch.shop_id);
-                        status = "Active";
-                    }
-                    return {
-                        batch_id:batch.batch_id, location:batch.shop, supplier:batch.supplier,
-                        qty:batch.quantity, purchase_price:batch.unit_cost, sale_price:batch.sale_price, status
-                    };
-                });
-                table(body,entries,user.role === "ADMIN" ? {
-                    buttons: batch => [button("Edit sale price",() => {
-                        const modal=openDetail("Batch #" + batch.batch_id + " · " + batch.location);
-                        form(modal,"Change Sale Price",{ sale_price:"money" },async data => {
-                            await mutate("batches/sale-price",{ id:batch.batch_id,...data },false);
-                            detail.close();
-                            await openProduct(row,"Pricing");
-                        },batch,[],element => { element.elements.sale_price.min=batch.purchase_price; });
-                    })]
-                } : {});
+                const shop = options.shops.find(entry => String(entry.id) === String(filters.shop));
+                table(body, [{ shop: shop?.name ?? "All shops", purchase_cost: row.purchase_cost, sale_price: row.sale_price }]);
             },
             Settings: () => {
-                table(body,[
-                    { setting:"Product Name",value:item.name },
-                    { setting:"Category",value:row.category },
-                    { setting:"Base Unit",value:row.unit },
-                    { setting:"Product Status",value:"Active" }
+                table(body, [
+                    { setting: "Name", value: item.name },
+                    { setting: "Category", value: row.category },
+                    { setting: "Supplier", value: item.supplier },
+                    { setting: "Cost", value: display("cost", item.cost) },
+                    { setting: "Sale Price", value: display("price", item.price) },
+                    { setting: "Unit", value: row.unit },
+                    { setting: "Low Stock Limit", value: item.alarm ?? "To be configured" },
+                    ...retailLocations.map(location => ({
+                        setting: "Maximum Stock · " + location.shop, value: location.max_quantity ?? "Not set"
+                    })),
+                    { setting: "Status", value: "Active" }
                 ]);
-                if (user.role !== "ADMIN") return;
-                form(body,"Edit product",{ name:"text",category_id:categoryPicker() },async data => {
-                    await mutate("products/edit",{ ...data,id:item.id },false);
-                    await load("products");
-                },item);
-                if (item.unit === "pcs") {
-                    const correction=form(body,"Correct base unit",{
-                        unit:[["","Select correct unit"],["kg","kg"],["L","L"]]
-                    },async ({unit}) => {
-                        if (confirm("Were all quantities and per-unit prices for " + item.name + " already recorded in " + unit + "?"))
-                            await mutate("products/correct-unit",{ id:item.id,unit,confirmed:1 });
+                if (user.role === "ADMIN" && item.unit === "pcs") {
+                    const correction = form(body, "Correct base unit", {
+                        unit: [["", "Select correct unit"], ["kg", "kg"], ["L", "L"]]
+                    }, async ({ unit }) => {
+                        if (confirm("Were all existing quantities and per-unit prices for " + item.name +
+                            " already recorded in " + unit + "? This changes the unit label for all past and current records.")) {
+                            await mutate("products/correct-unit", { id: item.id, unit });
+                        }
                     });
-                    correction.querySelector('button[type="submit"]').textContent="Correct unit";
+                    correction.querySelector('button[type="submit"]').textContent = "Correct unit";
                 }
+                const editFields = { ...fields };
+                const values = { ...item };
+                for (const location of retailLocations) {
+                    const field = "max_stock_" + location.shop_id;
+                    editFields[field] = "integer";
+                    values[field] = location.max_quantity;
+                }
+                form(body, "Edit product", editFields, data => mutate("products/edit", { ...data, id: item.id }),
+                    values, retailLocations.map(location => "max_stock_" + location.shop_id), element => {
+                        for (const location of retailLocations) {
+                            const field = element.elements["max_stock_" + location.shop_id];
+                            field.min = Math.max(1, Math.ceil(Number(location.quantity)));
+                            field.closest("label").firstChild.textContent = "Maximum Stock · " + location.shop;
+                        }
+                    });
             }
-
         };
         const show = (label) => {
             for (const tab of navigation.children) tab.classList.toggle("primary", tab.textContent === label);
@@ -879,6 +847,7 @@ function products(rows, summaryRows = rows) {
     }, ["item"]);
 }
 
+// Show the number of distinct cart entries.
 function updateCartLabel() {
     const label = document.querySelector('[data-tab="cart"]');
     if (label) label.textContent = "Cart (" + cart.size + ")";
@@ -888,6 +857,7 @@ function roundCartQuantity(quantity) {
     return Math.round(quantity * 1000) / 1000;
 }
 
+// Validate quantities before applying cart actions.
 function cartQuantityAction(row, label, available, apply) {
     const controls = node("div", undefined, "actions");
     const field = input("quantity", "integer");
@@ -913,199 +883,55 @@ function cartQuantityAction(row, label, available, apply) {
     return controls;
 }
 
-function priceAcceptance(text, action) {
-    const label = node("label");
-    const check = node("input");
-    check.type = "checkbox";
-    action.disabled = true;
-    check.addEventListener("change", () => { action.disabled = !check.checked; });
-    label.append(check, document.createTextNode(" " + text));
-    return label;
-}
-
-function openCustomerPurchase(row) {
-
-    const body = openDetail(row.name);
-    body.append(node("p", row.category),
-        node("p", "Starting price: " + display("price", row.price)),
-        node("p", row.quantity + " " + row.unit + " available"));
-    const field = input("quantity", "integer");
-    quantityUnit(field, row.unit);
-    field.max = row.quantity;
-    field.value = cart.get(row.id)?.count ?? field.min;
-    const label = node("label", "Required Quantity");
-    label.append(field);
-    const preview = node("div");
-    body.append(label, preview);
-    let revision = 0;
-    let pending;
-
-    async function refresh() {
-        const current = ++revision;
-        preview.replaceChildren();
-        if (!field.value || !field.checkValidity()) return;
-        const count = Number(field.value);
-        try {
-            const { products } = await request("sales/quote-cart", { items: row.id + "," + count });
-            if (current !== revision || !preview.isConnected) return;
-            const [quote] = products;
-            preview.append(node("p", "Total Price · " + display("subtotal", quote.subtotal)));
-            const add = button("Add to cart", () => {
-                cart.set(row.id, { ...row, count, quote: quote.quote });
-                updateCartLabel();
-                detail.close();
-                byId("status").textContent = count + " " + row.unit + " added to cart.";
-            }, "primary");
-            if (quote.prices.length > 1) {
-                const notice = card(preview, "Price Difference Notice");
-                table(notice, quote.prices);
-                notice.append(priceAcceptance("I accept the different prices.", add));
-                notice.append(button("Buy only " + row.active_quantity + " at " + display("price", row.price), () => {
-                    field.value = row.active_quantity;
-                    return refresh();
-                }));
-            } else if (Number(quote.prices[0].unit_price) !== Number(row.price)) {
-                preview.append(priceAcceptance("I accept the updated price.", add));
-            }
-            preview.append(add);
-        } catch (error) {
-            if (current === revision && preview.isConnected) preview.append(node("p", error.message));
-        }
-    }
-
-    field.addEventListener("input", () => {
-        revision++;
-        clearTimeout(pending);
-        preview.replaceChildren();
-        pending = setTimeout(refresh, 180);
-    });
-    return refresh();
-}
-
-
-async function renderCart() {
-    const box = card(content, "Shopping Cart");
+// List cart items and submit the selected shop order.
+function renderCart() {
+    const box = card(content, "Items");
     const items = [...cart.values()];
-    const fields = new Map();
-    const invalid = new Set();
-    const summary = node("div");
-    let revision = 0;
-    let timer;
-
-    function queueQuote() {
-        revision++;
-        clearTimeout(timer);
-        summary.replaceChildren();
-        timer = setTimeout(() => refreshQuote(), 180);
-    }
-
-    table(box, items.map(row => ({ id: row.id, name: row.name, quantity: row.count, unit: row.unit ?? "pcs" })), {
-        cell: (key, row) => {
-            if (key !== "quantity") return;
-            const field = input("quantity", "integer");
-            quantityUnit(field, row.unit);
-            field.required = true;
-            field.value = row.quantity;
-            field.setAttribute("aria-label", "Requested quantity for " + row.name);
-            field.addEventListener("input", () => {
-                if (field.checkValidity()) {
-                    invalid.delete(row.id);
-                    const item = cart.get(row.id);
-                    cart.set(row.id, { ...item, count: field.valueAsNumber });
-                } else {
-                    invalid.add(row.id);
-                }
-                queueQuote();
-            });
-            fields.set(row.id, field);
-            return field;
-        },
-        buttons: row => [cartQuantityAction(row, "Remove", () => cart.get(row.id)?.count ?? 0, amount => {
+    table(box, items.map((row) => ({ id: row.id, name: row.name, shop: row.shop, quantity: row.count, unit: row.unit ?? "pcs", price: row.price })), {
+        buttons: (row) => [cartQuantityAction(row, "Remove", () => cart.get(row.id)?.count ?? 0, amount => {
             const item = cart.get(row.id);
             const remaining = roundCartQuantity(item.count - amount);
-            const field = fields.get(row.id);
-            if (remaining > 0) {
-                field.value = remaining;
-                field.dispatchEvent(new Event("input"));
-            } else {
-                cart.delete(row.id);
-                invalid.delete(row.id);
-                field.closest("tr").remove();
-                updateCartLabel();
-                queueQuote();
-            }
+            if (remaining === 0) cart.delete(row.id);
+            else cart.set(row.id, { ...item, count: remaining });
+            updateCartLabel();
+            return load("cart");
         })]
     }, ["id"]);
-    box.append(summary);
-
-    async function refreshQuote(requireAcceptance = false) {
-        const current = ++revision;
-        const selected = new Map([...cart.values()].map(item => [String(item.id), item]));
-        summary.replaceChildren();
-        if (!selected.size) return;
-        if (invalid.size) {
-            summary.append(node("p", "Enter a valid quantity for each product."));
-            return;
-        }
-
-        const order = { items: [...selected.values()].map(row => row.id + "," + row.count).join("\n") };
-        try {
-            const { subtotal, discount, payable, products } = await request("sales/quote-cart", order);
-            if (current !== revision || !summary.isConnected) return;
-            for (const product of products) {
-                const item = selected.get(String(product.product_id));
-                table(card(summary, item.name + " · " + item.count + " " + item.unit), product.prices);
-                order["quote_" + product.product_id] = product.quote;
-            }
-            order.expected_payable = payable;
-            summary.append(node("p", "Grand total before discount: " + display("subtotal", subtotal)));
-            if (Number(discount) > 0) summary.append(node("p", "Discount: " + display("amount", discount)));
-            summary.append(node("p", "Final payable amount: " + display("total", payable)));
-            const place = button("Place order", async () => {
-                try {
-                    const result = await submitCustomerOrder(order, false);
-                    cart.clear();
-                    updateCartLabel();
-                    await load("sales");
-                    await orderDetail("sales", result.id);
-                } catch (error) {
-                    if (error.status !== 409) throw error;
-                    await refreshQuote(true);
-                }
-            }, "primary");
-            const changed = products.some(product =>
-                selected.get(String(product.product_id)).quote !== product.quote);
-            if (changed || requireAcceptance) {
-                summary.append(priceAcceptance("I confirm these quantities and prices.", place));
-            }
-            summary.append(place);
-        } catch (error) {
-            if (current === revision && summary.isConnected) summary.append(node("p", error.message));
-        }
-    }
-
-    await refreshQuote();
+    if (!items.length) return;
+    const subtotal = items.reduce((sum, row) => sum + row.price * row.count, 0);
+    box.append(node("p", "Estimated subtotal before discount: " + subtotal.toFixed(2) + " AFG"));
+    box.append(button("Place order", async () => {
+        if (!confirm("Place this order and reserve the selected stock?")) return;
+        const result = await mutate("sales/add", {
+            shop_id: items[0].shop_id,
+            items: items.map((row) => row.id + "," + row.count).join("\n")
+        }, false);
+        cart.clear();
+        updateCartLabel();
+        await load("sales");
+        await orderDetail("sales", result.id);
+    }, "primary"));
 }
 
-
+// Derive the payment display status without altering the order.
 function orderPaymentStatus(order) {
     const { payment, ...details } = order;
     const balance = order.balance ?? Number(order.total) - Number(order.paid);
-    const status = order.status === "CANCELLED" || (order.status === "PENDING" && Number(order.paid) === 0 && !order.supplier)
-        ? order.status :
-        balance <= 0 ? "Paid" : Number(order.paid) > 0 ? "Partially paid" : "Unpaid";
+    const keepOrderStatus = order.status === "CANCELLED" || (order.status === "PENDING" && Number(order.paid) === 0);
+    const status = keepOrderStatus ? order.status
+        : balance <= 0 ? "Paid" : Number(order.paid) > 0 ? "Partially paid" : "Unpaid";
     return { ...details, payment, payment_status: status };
 }
 
+// Allow a return only from an allocation with remaining returnable quantity.
 function saleReturnForm(parent, orderId, allocations) {
-    const eligible = allocations.filter(batch => Number(batch.returnable_quantity) > 0);
-    if (!eligible.length) return;
+    const returnableBatches = allocations.filter(batch => Number(batch.returnable_quantity) > 0);
+    if (!returnableBatches.length) return;
 
-    const batchChoices = eligible.map((batch, index) => [
+    const batchChoices = returnableBatches.map((batch, index) => [
         index, batch.product + " · Batch #" + batch.batch_id + " · " +
             (batch.supplier ?? "Supplier unavailable") + " · " + batch.returnable_quantity + " " + batch.unit
     ]);
-    const submitReturn=transactionSubmit("returns/add");
     const element = form(parent, "Record customer return", {
         batch: batchChoices,
         quantity: "integer",
@@ -1114,12 +940,11 @@ function saleReturnForm(parent, orderId, allocations) {
             ["", "Choose how to handle the return"],
             ["WARRANTY", "Defective · return to original supplier"],
             ["EXPIRED", "Warranty expired · record as loss"],
-            ["RESTOCK", "Sellable · return to original stock"],
             ["OTHER", "Other · keep on hold"]
         ]
     }, async data => {
-        const batch = eligible[Number(data.batch)];
-        await submitReturn({
+        const batch = returnableBatches[Number(data.batch)];
+        await mutate("returns/add", {
             order_id: orderId, product_id: batch.product_id, batch_id: batch.batch_id,
             quantity: data.quantity, reason: data.reason, decision: data.decision
         }, false);
@@ -1127,7 +952,7 @@ function saleReturnForm(parent, orderId, allocations) {
         byId("dialogStatus").textContent = "Customer return recorded.";
     });
     const updateQuantity = () => {
-        const batch = eligible[Number(element.elements.batch.value)];
+        const batch = returnableBatches[Number(element.elements.batch.value)];
         const field = element.elements.quantity;
         quantityUnit(field, batch.unit);
         field.max = batch.returnable_quantity;
@@ -1139,6 +964,7 @@ function saleReturnForm(parent, orderId, allocations) {
     element.parentElement.classList.add("no-print");
 }
 
+// List customer returns and their supplier shipment action.
 function customerReturns(parent, entries) {
     table(parent, entries, {
         key: "order_id",
@@ -1151,8 +977,8 @@ function customerReturns(parent, entries) {
     });
 }
 
+// Offer supplier returns only for available batches at the selected location.
 async function supplierReturns(history, pageVersion) {
-    const submitReturn=transactionSubmit("supplier-returns/add");
     table(card(content, "Supplier return history"), history);
     const batches = await request("supplier-returns/options");
     if (pageVersion !== version) return;
@@ -1166,7 +992,7 @@ async function supplierReturns(history, pageVersion) {
         quantity: "integer", reason: "text"
     }, async (data) => {
         if (confirm("Record this shipment to the batch supplier and deduct it from stock?")) {
-            await submitReturn(data);
+            await mutate("supplier-returns/add", data);
         }
     }, {}, [], element => {
         const { shop_id: location, batch_id: batch, quantity, reason } = element.elements;
@@ -1181,7 +1007,8 @@ async function supplierReturns(history, pageVersion) {
         };
         const syncBatches = () => {
             batch.replaceChildren(new Option("Select a batch", ""));
-            for (const entry of batches.filter(row => String(row.shop_id) === location.value)) {
+            const locationBatches = batches.filter(row => String(row.shop_id) === location.value);
+            for (const entry of locationBatches) {
                 batch.append(new Option(entry.product + " · #" + entry.id + " · " + entry.supplier
                     + " · " + entry.quantity + " " + entry.unit, entry.id));
             }
@@ -1194,6 +1021,7 @@ async function supplierReturns(history, pageVersion) {
     });
 }
 
+// Display an order, its payments, receipt actions and allowed transitions.
 async function orderDetail(tab, id) {
     const result = await request(tab + "/detail?id=" + id);
     const order = result.order;
@@ -1219,9 +1047,8 @@ async function orderDetail(tab, id) {
         ? order.status !== "CANCELLED"
         : order.status === "RECEIVED" && order.payment === "CREDIT");
     if (canRecordPayment) {
-        const submitPayment=transactionSubmit(tab + "/pay");
         form(paymentSection, sale ? "Record payment" : "Record supplier payment", { amount: "money" }, async (data) => {
-            await submitPayment({ id, ...data }, false);
+            await mutate(tab + "/pay", { id, ...data }, false);
             await load(tab);
             await orderDetail(tab, id);
             byId("dialogStatus").textContent = "Payment recorded.";
@@ -1235,30 +1062,10 @@ async function orderDetail(tab, id) {
         saleReturnForm(body, id, result.batch_allocations ?? []);
     }
     reportActions(body, (sale ? "Sales receipt " : "Purchase order ") + id, result);
-    if (sale && order.status === "PENDING" && user.role === "CUSTOMER") {
-        const review = card(body, "Order Prices");
-        review.append(button("Review current FIFO prices", async () => {
-            const result = await request("sales/review-prices", { id });
-            review.replaceChildren(node("h3", "Confirm current FIFO prices"));
-            for (const product of result.products) {
-                table(card(review, product.product), product.prices);
-            }
-            review.append(node("p", "Total after discount: " + display("total", result.total)));
-            const accept = button("Confirm prices", async () => {
-                const data = { id, accept: 1, expected_total: result.total };
-                for (const product of result.products) data["quote_" + product.product_id] = product.quote;
-                await mutate("sales/review-prices", data, false);
-                await load("sales");
-                await orderDetail("sales", id);
-            }, "primary");
-            review.append(priceAcceptance("I accept these prices.", accept), accept);
-        }));
-    }
-
     if (order.status === "PENDING" && user.role !== "CUSTOMER") {
         body.append(button(sale ? "Complete sale" : "Confirm received stock",
             () => mutate(tab + (sale ? "/complete" : "/receive"), { id }), "primary"));
-        if (Number(order.paid) === 0) {
+        if (!sale || Number(order.paid) === 0) {
             body.append(button("Cancel order", () => mutate(tab + "/cancel", { id })));
         }
     }
@@ -1270,6 +1077,7 @@ function quantityUnit(field, unit = "pcs") {
     field.setAttribute("aria-label", "Quantity (" + unit + ")");
 }
 
+// Convert packages to base quantities while keeping decimal and integer validation.
 function basePurchaseQuantity(quantity, unitsPerPackage, unit) {
     if (!unitsPerPackage) return quantity;
     const packages = Number(quantity);
@@ -1277,9 +1085,10 @@ function basePurchaseQuantity(quantity, unitsPerPackage, unit) {
     if (!Number.isInteger(packages) || packages < 1 || !Number.isFinite(factor) || factor <= 0)
         throw new Error("Enter a whole package count and a positive amount per package.");
     const thousandths = Math.round(factor * 1000);
-    if (Math.abs(factor - thousandths / 1000) > 1e-9 || !Number.isSafeInteger(packages * thousandths))
+    const totalThousandths = packages * thousandths;
+    if (Math.abs(factor - thousandths / 1000) > 1e-9 || !Number.isSafeInteger(totalThousandths))
         throw new Error("Use up to three decimals for the amount per package.");
-    const total = packages * thousandths / 1000;
+    const total = totalThousandths / 1000;
     if (unit === "pcs" && !Number.isInteger(total))
         throw new Error("Quantity in pcs must be a whole number.");
     return String(total);
@@ -1303,8 +1112,6 @@ function transactionSubmit(path) {
         return result;
     };
 }
-
-const submitCustomerOrder = transactionSubmit("sales/checkout");
 
 function orderLines(container, stock, shop, lines, destination = null) {
     const area = node("div", undefined, "wide");
@@ -1569,6 +1376,7 @@ async function orderTab(tab, rows, pageVersion, purchaseProductId, purchaseShopI
                 fields.alarm.closest("label").firstChild.textContent = "Low Stock Alert";
                 const { name, category_id, price, alarm, cost, quantity, unit, units_per_package,
                     warehouse_maximum_stock:maximum } = fields;
+                maximum.readOnly=user.role!=="ADMIN";
                 maximum.placeholder="Unlimited";
                 maximum.addEventListener("input",() => { maximum.dataset.changed="1"; });
                 const showMaximum=() => {
@@ -1721,22 +1529,7 @@ function periods(parent) {
     parent.append(row);
 }
 
-function warehouseActions(row) {
-    return ["Add Stock", "Edit", ...(user.role === "ADMIN" && row.stock_status !== "Not stocked"
-        ? ["Delete stock record"] : [])];
-}
-
-function warehouseColumns(row) {
-    return {
-        product_id:row.product_id, product:row.product, unit:row.unit, category:row.category,
-        supplier:row.supplier, active_batch:row.active_batch, cost:row.cost, sale_price:row.price,
-        current_stock:row.quantity, sellable_quantity:row.sellable_quantity,
-        maximum_stock:row.max_quantity ?? "Unlimited", remaining_capacity:row.remaining_capacity ?? "Unlimited",
-        earliest_expiry_date:row.earliest_expiry_date, location:row.location,
-        low_stock_alarm:row.alarm, updated_at:row.updated_at, stock_status:row.stock_status
-    };
-}
-
+// Render staff operations, shop and supplier management, warehouse and finance views.
 function validateWarehouseLimit(current,incoming,maximum,alarm,unit,changed) {
     if (maximum==null || maximum==="") return;
     const limit=Number(maximum);
@@ -1753,18 +1546,19 @@ function validateWarehouseLimit(current,incoming,maximum,alarm,unit,changed) {
 
 async function staffTab(tab, rows, pageVersion) {
     if (tab === "shops" || tab === "suppliers") {
-        const supplierFields = { name: "text", phone: "tel", email: "email", address: "text" };
-        const optionalContacts = ["phone", "email", "address"];
-        const editSupplier = (row) => form(openDetail(row.name), "Edit supplier", supplierFields,
-            (data) => mutate("suppliers/edit", { ...data, id: row.id }), row, optionalContacts);
         table(card(content), rows, {
-            buttons: user.role === "ADMIN" ? (row) => [
-                ...(tab === "suppliers" ? [button("Edit", () => editSupplier(row))] : []),
+            buttons: tab === "shops" && user.role === "ADMIN" ? (row) => [
                 button("Delete", async () => {
-                    const question = tab === "shops"
-                        ? "Delete " + row.name + " (#" + row.id + ") from active locations?"
-                        : "Delete supplier " + row.name + " (#" + row.id + ")?";
-                    if (confirm(question)) await mutate(tab + "/delete", { id: row.id });
+                    if (confirm("Delete " + row.name + " (#" + row.id + ") from active locations?"))
+                        await mutate("shops/delete", { id: row.id });
+                })
+            ] : tab === "suppliers" && user.role === "ADMIN" ? row => [
+                button("Edit", () => form(openDetail(row.name), "Edit supplier", {
+                    name: "text", phone: "tel", email: "email", address: "text"
+                }, data => mutate("suppliers/edit", { ...data, id: row.id }), row, ["phone", "email", "address"])),
+                button("Delete", async () => {
+                    if (confirm("Delete supplier " + row.name + " (#" + row.id + ")?"))
+                        await mutate("suppliers/delete", { id: row.id });
                 })
             ] : undefined,
             key: "name", open: async (row) => {
@@ -1788,9 +1582,9 @@ async function staffTab(tab, rows, pageVersion) {
             const warehouseExists = tab === "shops" && options.shops.some(shop => Number(shop.warehouse) === 1);
             const locationTypes = warehouseExists ? [["0", "Retail shop"]] : [["0", "Retail shop"], ["1", "Warehouse"]];
             const fields = tab === "shops" ? { name: "text", address: "text", warehouse: locationTypes } :
-                supplierFields;
+                { name: "text", phone: "tel", email: "email", address: "text" };
             form(content, "Add " + (tab === "shops" ? "shop" : "supplier"), fields,
-                (data) => mutate(tab + "/add", data), {}, optionalContacts);
+                (data) => mutate(tab + "/add", data), {}, ["phone", "email", "address"]);
         }
         return;
     }
@@ -1816,8 +1610,6 @@ async function staffTab(tab, rows, pageVersion) {
         profitDashboard(rows);
         return;
     }
-    const productRows = ["inventory", "damage"].includes(tab) ? await request("products/list") : [];
-    if (version !== pageVersion) return;
     if (tab === "operations") {
         periods(content);
         for (const [title, entries] of Object.entries(rows)) {
@@ -1827,6 +1619,9 @@ async function staffTab(tab, rows, pageVersion) {
         }
         return;
     } else if (tab === "inventory") {
+        const productRows = await request("products/list");
+        if (version !== pageVersion) return;
+        const stockedRows = rows.filter(row => row.stock_status !== "Not stocked");
         const categoriesByProduct = new Map(productRows.map(product => [String(product.id), product.category_id]));
         const parentByCategory = new Map(options.categories.map(category => [String(category.id), category.parent_id]));
         const panel = card(content);
@@ -1841,10 +1636,12 @@ async function staffTab(tab, rows, pageVersion) {
         searchGroup.append(search, submit);
         bar.append(searchGroup);
 
-        const category = input("category", categoryPicker("All categories"), warehouseFilters.category);
-        const statuses = [...new Set(rows.map(row => row.stock_status).filter(Boolean))].sort();
+        const category = categorySelect({ placeholder: "All categories" }, warehouseFilters.category);
+        category.name = "category";
+        const statuses = [...new Set(stockedRows.map(row => row.stock_status).filter(Boolean))].sort();
         const status = input("status", [["", "All statuses"], ...statuses.map(value => [value, value])]);
-        status.value = warehouseFilters.status;
+        status.value = statuses.includes(warehouseFilters.status) ? warehouseFilters.status : "";
+        warehouseFilters.status = status.value;
         for (const [labelText, field] of [["Category", category], ["Status", status]]) {
             const label = node("label", labelText);
             label.append(field);
@@ -1878,58 +1675,34 @@ async function staffTab(tab, rows, pageVersion) {
 
         async function openWarehouseProduct(row) {
             const query = new URLSearchParams({ product_id: row.product_id, shop_id: row.shop_id });
-            const batches = (await request("batches/list?" + query))
-                .filter(batch => Number(batch.quantity) > 0);
+            const batches = await request("batches/list?" + query);
             const body = openDetail(row.product + " · " + row.shop);
-            const quantity = Number(row.quantity);
-            const active = Number(batches[0]?.quantity ?? 0);
-            const waiting = batches.slice(1).reduce((sum, batch) => sum + Number(batch.quantity), 0);
-            const formatQuantity = value => value.toLocaleString("en", { maximumFractionDigits: 3 }) + " " + row.unit;
-            inventoryMetrics(body, [
-                ["Total Quantity", formatQuantity(quantity)],
-                ["Active Quantity", formatQuantity(active)],
-                ["Waiting Quantity", formatQuantity(waiting)]
-            ]);
-            const showExpiry = batches.some(batch => batch.expiry_date);
-            table(card(body, "Warehouse Batches"), batches.map((batch, index) => ({
-                batch_id: batch.batch_id, supplier: batch.supplier,
-                purchase_price: batch.unit_cost, sale_price: batch.sale_price,
-                qty: batch.quantity, status: index === 0 ? "Active" : "Waiting",
-                ...(showExpiry ? { expiry_date: batch.expiry_date } : {})
-            })));
-
-            const admin=user.role==="ADMIN";
-            if (!admin && row.stock_status==="Not stocked") return;
-            const definitions=admin ? { location:"text",maximum_stock:"integer",low_stock_alarm:"integer" }
-                : { location:"text" };
-            const edit=form(body,"Stock Details",definitions,async data => {
-                if (admin) validateWarehouseLimit(row.quantity,0,data.maximum_stock,data.low_stock_alarm,row.unit,true);
-                await mutate(admin ? "inventory/location-limits" : "inventory/edit",{
-                    ...data,shop_id:row.shop_id,product_id:row.product_id
+            body.append(node("p", "Quantity: " + row.quantity));
+            table(card(body, "Warehouse batches"), batches.filter(batch => Number(batch.quantity) > 0)
+                .map(({ batch_id, supplier, quantity, unit, expiry_date }) => ({
+                    batch_id, supplier, quantity, unit, expiry_date
+                })));
+            const edit = form(body, "Stock details", {
+                location: "text",
+                alarm: "integer", updated_at: "datetime-local"
+            }, data => {
+                if (!data.updated_at) delete data.updated_at;
+                return mutate("inventory/edit", {
+                    ...data, shop_id: row.shop_id, product_id: row.product_id
                 });
-            },{ location:row.location,maximum_stock:row.max_quantity,low_stock_alarm:row.alarm },
-            Object.keys(definitions),element => {
-                if (!admin) return;
-                for (const key of ["maximum_stock","low_stock_alarm"]) {
-                    quantityUnit(element.elements[key],row.unit);
-                    element.elements[key].min=key==="maximum_stock" ? element.elements[key].step : 0;
-                }
-                element.elements.maximum_stock.placeholder="Unlimited";
-            });
-
-            if (row.updated_at) edit.append(node("p", "Updated At: " + row.updated_at, "wide"));
+            }, { ...row, updated_at: row.updated_at?.replace(" ", "T") },
+            ["location", "updated_at"]);
+            edit.elements.updated_at.step = 1;
         }
 
         function renderWarehouseRows() {
             const query = warehouseFilters.q.toLowerCase();
-            const visible = rows.filter(row =>
+            const visible = stockedRows.filter(row =>
                 (!warehouseFilters.status || row.stock_status === warehouseFilters.status)
                 && matchesCategory(row, warehouseFilters.category)
                 && [row.product, row.product_id].some(value => String(value ?? "").toLowerCase().includes(query)));
             results.replaceChildren();
-            table(results, visible.map(row => ({
-                ...warehouseColumns(row), raw:row
-            })), { tableClass:"warehouse-inventory-table", key:"product", open:row=>openWarehouseProduct(row.raw), buttons: ({ raw:row }) => {
+            table(results, visible, { key: "product", open: openWarehouseProduct, buttons: (row) => {
                 const actions = [button("Edit",
                     () => openWarehouseProduct(row))];
                 if (user.role === "ADMIN" && row.stock_status !== "Not stocked") {
@@ -1951,12 +1724,14 @@ async function staffTab(tab, rows, pageVersion) {
                 actions.unshift(button("Add Stock", () => load("purchase", row.product_id), "add-stock-button"));
                 group.append(...actions);
                 return [group];
-            } }, ["raw"]);
+            } }, ["shop_id", "shop"]);
         }
         renderWarehouseRows();
     } else {
         table(card(content), rows);
     }
+    const productRows = tab === "damage" ? await request("products/list") : [];
+    if (version !== pageVersion) return;
     const base = { shop_id: choices(options.shops), product_id: choices(productRows), quantity: "integer" };
     const warehouses = choices(options.shops.filter((shop) => Number(shop.warehouse) === 1));
     if (tab === "inventory" && warehouses.length === 0) {
@@ -1969,11 +1744,12 @@ async function staffTab(tab, rows, pageVersion) {
             byId("purchaseNewProduct")?.querySelector('[name="name"]')?.focus();
         }, "primary"));
         if (user.role === "ADMIN") form(content, "Add category", {
-            name: "text", parent_id: categoryPicker("Top-level category")
+            name: "text", parent_id: [["", "Top-level category"], ...choices(options.categories)]
         }, (data) => mutate("products/category", data), {}, ["parent_id"]);
         if (user.role === "ADMIN" && options.categories.length) {
             const deleteCategory = form(content, "Delete category", {
-                category_id: categoryPicker("Select a category", true)
+                category_id: [["", "Select a category"], ...options.categories.map(category =>
+                    [category.id, category.name + " (#" + category.id + ")"])]
             }, async data => {
                 const category = options.categories.find(item => String(item.id) === data.category_id);
                 if (!category || !confirm("Delete category " + category.name + "?")) return;
@@ -1989,7 +1765,7 @@ async function staffTab(tab, rows, pageVersion) {
         const stocks = await request("inventory/list");
         if (version !== pageVersion) return;
         const element = form(content, "Record damaged products", { ...base, reason: "text" },
-            transactionSubmit("damage/add"));
+            (data) => mutate("damage/add", data));
         const hint = node("p", "", "wide");
         element.prepend(hint);
         function stockHint() {
@@ -2005,9 +1781,11 @@ async function staffTab(tab, rows, pageVersion) {
     }
 }
 
+// Render profit and loss totals and report controls from server data.
 function profitDashboard(report) {
     const { summary, transactions, date } = report;
-    const net = row => Number(row.net_profit) - Number(row.net_loss);
+    const netAmount = Number(summary.net_profit) - Number(summary.net_loss);
+    const netLabel = netAmount < 0 ? "Net Loss" : "Net Profit";
     const money = value => Number(value).toLocaleString("en", { maximumFractionDigits: 2 }) + " AFN";
     const intro = node("div", undefined, "overview-intro profit-intro");
     intro.append(node("p", "Dashboard › Finance › Profit & Loss"));
@@ -2017,7 +1795,7 @@ function profitDashboard(report) {
     inventoryMetrics(content, [
         ["Revenue", money(summary.revenue)], ["Cost of Sold Items", money(summary.cost_of_sold_items)],
         ["Gross Profit", money(summary.gross_profit)], ["Operating Expenses", money(summary.operating_expenses)],
-        [net(summary) < 0 ? "Net Loss" : "Net Profit", money(net(summary))]
+        [netLabel, money(netAmount)]
     ]);
     content.lastElementChild.classList.add("profit-metrics");
 
@@ -2040,7 +1818,7 @@ function profitDashboard(report) {
         ["Gross Profit", summary.gross_profit], ["Operating Expenses", summary.operating_expenses],
         ["Damage / Loss", summary.damage],
         ["Expenses after Gross Profit", Number(summary.operating_expenses) + Number(summary.damage)],
-        [net(summary) < 0 ? "Net Loss" : "Net Profit", net(summary)]
+        [netLabel, netAmount]
     ];
     const summaryCard = card(grid, "Profit & Loss Summary (" + periodName + ")");
     summaryCard.classList.add("profit-summary");
@@ -2070,17 +1848,7 @@ function profitDashboard(report) {
     ]);
 }
 
-function unalertedStockLocations(locations, alerts) {
-    const key = entry => entry.product_id + "/" + entry.shop_id;
-    const alerted = new Set(alerts.map(key));
-    return locations.filter(location => Number(location.quantity) > 0 && !alerted.has(key(location)));
-}
-
-function notSellableLocations(locations, alerts) {
-    return unalertedStockLocations(locations, alerts)
-        .filter(location => Number(location.sellable_quantity) === 0);
-}
-
+// Load today's overview and ignore outdated responses after navigation.
 async function overview(current) {
     const [profit, operations, notices] = await Promise.all([
         request("profit/list?period=day"),
@@ -2111,7 +1879,7 @@ async function overview(current) {
     const transactions = [
         ...operations.sales.map(row => ({ type: "Sale", reference: row.id, details: row.shop, amount: row.total, time: row.created_at })),
         ...operations.received_purchases.map(row => ({ type: "Purchase", reference: row.id, details: row.product + " · " + row.supplier,
-            amount: row.subtotal ?? Number(row.quantity) * Number(row.unit_price), time: row.received_at })),
+            amount: Number(row.quantity) * Number(row.unit_price), time: row.received_at })),
         ...operations.payments.map(row => ({ type: "Payment", reference: row.order_id, details: "Sales order", amount: row.amount, time: row.created_at })),
         ...operations.stock_movements.map(row => ({ type: heading(row.kind.toLowerCase()), reference: null, details: row.product,
             amount: Number(row.loss) || null, time: row.created_at }))
@@ -2122,6 +1890,7 @@ async function overview(current) {
     });
 }
 
+// Load the requested tab and ignore outdated asynchronous responses.
 async function load(tab, purchaseProductId = null, purchaseShopId = null) {
     const current = ++version;
     activeTab = tab;
@@ -2141,7 +1910,7 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
         if (tab === "overview") {
             await overview(current);
         } else if (tab === "cart") {
-            await renderCart();
+            renderCart();
         } else {
             const query = new URLSearchParams({ q: filters.q, period: filters.period });
             if (tab === "profit") {
@@ -2151,12 +1920,12 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
             if (tab === "inventory") query.set("warehouse", "1");
             if (tab === "products" && filters.category) query.set("category_id", filters.category);
             if (tab === "products" && user.role === "CUSTOMER" && filters.shop) query.set("shop_id", filters.shop);
-            const [records, settings, stocks, notices] = await Promise.all([
+            const isStaff = user.role !== "CUSTOMER";
+            const staffProductView = tab === "products" && isStaff;
+            const [records, settings, stocks] = await Promise.all([
                 request(tab + "/list?" + query),
-                user.role !== "CUSTOMER" || tab === "products" ? request("products/options") : null,
-                tab === "products" && user.role !== "CUSTOMER" ? request("products/batch-stock") : null,
-                tab === "products" && user.role !== "CUSTOMER" && filters.stockStatus === "Not sellable"
-                    ? request("notifications/list?overview=1") : null
+                isStaff || tab === "products" ? request("products/options") : null,
+                staffProductView ? request("products/batch-stock") : null
             ]);
             if (current !== version) return;
             const rows = ["sales", "purchase"].includes(tab) ? records.map(orderPaymentStatus) : records;
@@ -2166,21 +1935,11 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
                 throw new Error("This server is running an older backend. Close the old START.bat window, start the updated project, and open the address printed in that window.");
             }
             if (tab === "products") {
-                if (notices) {
-                    const byId = new Map(rows.map(row => [String(row.id), row]));
-                    const locations = notSellableLocations(stocks, notices.low_stock)
-                        .filter(location => !filters.shop || String(location.shop_id) === String(filters.shop));
-                    products(locations.flatMap(location => {
-                        const product = byId.get(String(location.product_id));
-                        return product ? productStockRows([product], stocks, location.shop_id, true) : [];
-                    }), productStockRows(rows, stocks, filters.shop));
-                } else {
-                    products(stocks ? productStockRows(rows, stocks, filters.shop) : rows);
-                }
+                products(stocks ? productStockRows(rows, stocks, filters.shop) : rows);
             }
             else if (["customers", "employees", "admins"].includes(tab)) await accounts(tab, rows);
             else if (tab === "notifications") sections(content, rows);
-            else if (tab === "batches") batchTable(card(content),rows);
+            else if (tab === "batches") table(card(content), rows);
             else if (tab === "returns") customerReturns(card(content), rows);
             else if (tab === "supplier-returns") await supplierReturns(rows, current);
             else if (tab === "transfers") {
@@ -2240,7 +1999,7 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
                 table(card(content), rows);
                 form(content, "Record expense", {
                     shop_id: choices(options.shops), description: "text", amount: "money", expense_date: "date"
-                }, transactionSubmit("expenses/add"));
+                }, data => mutate("expenses/add", data));
             }
             else if (["sales", "purchase"].includes(tab)) await orderTab(tab, rows, current, purchaseProductId, purchaseShopId);
             else await staffTab(tab, rows, current);
@@ -2248,9 +2007,7 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
                 const period = ["profit", "operations"].includes(tab)
                     ? { day: "Today", month: "This month", year: "This year" }[filters.period] : "";
                 const reportRows = tab === "inventory"
-                    ? rows.map(row => ({
-                        ...warehouseColumns(row), actions:warehouseActions(row).join(" / ")
-                    }))
+                    ? rows.filter(row => row.stock_status !== "Not stocked").map(({ shop_id, shop, ...row }) => row)
                     : rows;
                 reportActions(content, titles[tab] + " report", reportRows, period);
             }
@@ -2261,6 +2018,7 @@ async function load(tab, purchaseProductId = null, purchaseShopId = null) {
     }
 }
 
+// Load the authenticated role, build navigation and start dashboard refresh checks.
 async function initialize() {
     user = await request("auth/list");
     const identity = node("div", undefined, "identity-text");
@@ -2314,6 +2072,7 @@ async function initialize() {
     await updateNotifications();
     setInterval(() => updateNotifications().catch(() => {}), 30000);
 
+    // Refresh only if server data changed and the user is not editing a form or dialog.
     let displayedRevision = (await request("revision/list").catch(() => ({}))).revision;
     let editedVersion = -1;
     let syncing = false;
@@ -2326,7 +2085,7 @@ async function initialize() {
             const { revision } = await request("revision/list");
             if (tabVersion !== version || detail.open || editedVersion === version) return;
             if (displayedRevision != null && revision !== displayedRevision) {
-                if (activeTab !== "cart") await load(activeTab);
+                await load(activeTab);
                 await updateNotifications();
             }
             displayedRevision = revision;
@@ -2350,58 +2109,3 @@ byId("logout").onclick = async () => {
     }
 };
 initialize().catch(showError);
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

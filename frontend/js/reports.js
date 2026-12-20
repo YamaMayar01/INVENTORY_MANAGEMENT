@@ -39,8 +39,6 @@ function reportPackage(type, title, date, groups) {
     const rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     const pkg = "http://schemas.openxmlformats.org/package/2006/relationships";
     const word = type === "docx";
-    const warehouse = title === "Warehouse Inventory report";
-    const currency = warehouse ? "AFN" : "AFG";
     const prefix = word ? "word" : "xl";
     const main = word ? "word/document.xml" : "xl/workbook.xml";
     const mime = "application/vnd.openxmlformats-officedocument." + (word ? "wordprocessingml" : "spreadsheetml");
@@ -58,10 +56,10 @@ function reportPackage(type, title, date, groups) {
                 Math.floor(14300 / rows[0].length) + '"/>').join("") + '</w:tblGrid>' +
             rows.map((row, i) => '<w:tr><w:trPr><w:cantSplit/>' + (i === 0 ? '<w:tblHeader/>' : '') +
                 '</w:trPr>' + row.map(value => '<w:tc><w:tcPr>' +
-                (i === 0 ? '<w:shd w:fill="E2EDF9"/>' : '') + '</w:tcPr>' + p(value, warehouse ? 14 : 18, i === 0) +
+                (i === 0 ? '<w:shd w:fill="E2EDF9"/>' : '') + '</w:tcPr>' + p(value, 18, i === 0) +
                 '</w:tc>').join("") + '</w:tr>').join("") + '</w:tbl>';
         files[main] = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
-            p(title, 38, true) + p(date, 20) + p("Monetary amounts in " + currency, 20) +
+            p(title, 38, true) + p(date, 20) + p("Monetary amounts in AFG", 20) +
             groups.map(([label, rows]) => p(label, 28, true) + (rows.length > 1 ? table(rows) : p("No records found."))).join("") +
             '<w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr></w:body></w:document>';
     } else {
@@ -76,7 +74,7 @@ function reportPackage(type, title, date, groups) {
         groups.forEach(([label, rows], i) => {
             const path = "xl/" + sheets[i][2];
             overrides.push([path, mime + ".worksheet+xml"]);
-            const data = [[title], [date], ["Monetary amounts in " + currency], [label], [],
+            const data = [[title], [date], ["Monetary amounts in AFG"], [label], [],
                 ...(rows.length > 1 ? rows : [["No records found."]])];
             files[path] = '<worksheet xmlns="' + ns + '"><sheetViews><sheetView workbookViewId="0"><pane ySplit="6" topLeftCell="A7" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="' +
                 Math.max(1, rows[0]?.length ?? 0) + '" width="24" customWidth="1"/></cols><sheetData>' +
@@ -104,8 +102,7 @@ function reportActions(parent, title, result, period = "") {
     const groups = Object.entries(sections).map(([key, value]) => {
         const rows = Array.isArray(value) ? value : [value];
         const columns = Object.keys(rows[0] ?? {});
-        return [heading(key), [columns.map(column => title === "Warehouse Inventory report" && column === "product_id"
-            ? "Product ID" : heading(column)), ...rows.map(row => columns.map(column => row[column]))]];
+        return [heading(key), [columns.map(heading), ...rows.map(row => columns.map(column => row[column]))]];
     });
     if (!groups.length) groups.push(["Records", [[]]]);
     const date = "Generated " + new Date().toLocaleString("en-GB", { timeZone: "Asia/Kabul" }) +
